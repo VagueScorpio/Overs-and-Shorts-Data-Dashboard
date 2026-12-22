@@ -1,0 +1,60 @@
+# Overs and Shorts Data Dashboard
+
+A portable Windows app for cash over/short records. Think of it as a filing cabinet with a set of lenses: data goes in once, and you look at it through whichever lens you need.
+
+It runs offline from a single exe, needs no installer or admin rights, and sends nothing anywhere.
+
+## Where it stands
+
+Version 1.0 is the foundation. It opens, stores data and shows made-up sample data. **It cannot import your own spreadsheets yet.** That comes next, in version 1.1.
+
+| Version | Adds |
+|---|---|
+| 1.0 | Database, sample data, home page, data table |
+| 1.1 | Import wizard, profiles, validation, rollback |
+| 1.2 | Filters, attendant and site views |
+| 1.3 | Charts, calendar, patterns, compare |
+| 1.4 | Pivot builder, saved views, flags |
+| 1.5 | Notes, attendant info, transactions, custom fields, documents |
+| 1.6 | Scanned page reader |
+| 1.7 | Optional encryption |
+| 1.8 | Exports, Legend, shareable reports, backup |
+| 1.9 | Full test pass, user manual, release |
+
+## Using it
+
+Put the exe in a folder you can write to and open it. Everything it saves goes in a `data` folder beside it. To move to another PC, copy the exe and that folder together.
+
+If the folder is read-only, the app says so and asks for another one.
+
+**Your data is not encrypted in this version.** Anyone who can open the `data` folder can read it.
+
+## Building it
+
+You need Windows, [Rust](https://rustup.rs) 1.95 or later, the Visual Studio C++ build tools, and [Strawberry Perl](https://strawberryperl.com), which the encryption library's build uses. People who only run the app need none of these.
+
+Put Strawberry Perl ahead of any other Perl, then build:
+
+```powershell
+$env:PATH = "C:\Strawberry\perl\bin;$env:PATH"
+cargo test --workspace
+cargo build --release
+```
+
+The first build takes several minutes because it compiles OpenSSL. Later builds reuse it.
+
+## How it is laid out
+
+| Folder | Job |
+|---|---|
+| `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
+| `crates/storage` | The database, held in one file. |
+| `crates/app` | The window. It shows what the engine works out. |
+
+## Privacy
+
+Never add real work or employee data to this repo. `.gitignore` blocks spreadsheets, documents and databases. The one exception is `tests/fixtures/synthetic/`, for made-up data only.
+
+## License
+
+[MIT](LICENSE)

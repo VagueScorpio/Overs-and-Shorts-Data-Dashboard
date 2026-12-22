@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/engine", "crates/storage", "crates/app"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/VagueScorpio/Overs-and-Shorts-Data-Dashboard"
+publish = false
+
+[workspace.dependencies]
+osd-engine = { path = "crates/engine" }
+osd-storage = { path = "crates/storage" }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl", "blob"] }
+rust_xlsxwriter = { version = "0.107.0", features = ["chrono"] }
+sha2 = "0.11.3"
+thiserror = "2"
+tempfile = "3.27.0"
+calamine = "0.40.0"
+
+# Third-party code is optimised even in test builds, so tests stay quick.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

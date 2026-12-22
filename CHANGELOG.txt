@@ -1,0 +1,34 @@
+OVERS AND SHORTS DATA DASHBOARD: CHANGELOG
+
+TABLE OF CONTENTS
+  1. Version 1.0 - Foundation (December 22, 2026)
+
+
+================================================================
+1. VERSION 1.0 - FOUNDATION (December 22, 2026)
+================================================================
+
+WHAT CHANGED
+  - The app opens as a single Windows exe with a home page and a data table.
+  - A database stores records, original files and settings in one file.
+  - Made-up sample data can be loaded and removed: 5 years, 50 attendants,
+    4 sites.
+  - Light and dark themes. The choice is remembered.
+  - If the data folder is read-only, the app says so and asks for another.
+
+WHY
+  - Everything later depends on correct money math and safe storage, so
+    those come first and are tested on their own.
+
+HOW
+  - Money is kept as whole cents, so totals never drift by a penny.
+  - An import goes in completely or not at all, and can be taken back.
+  - Every figure keeps its file, tab and cell.
+  - Everything lives in one database file. It is like one safe instead of
+    many locked drawers, so encryption and backup have one thing to protect.
+  - The database library can already encrypt. Tests confirm that an encrypted
+    file shows nothing readable and refuses a wrong key.
+
+NOT IN THIS VERSION
+  - Importing your own spreadsheets. That is version 1.1.
+  - Turning on encryption. That is version 1.7. Data is readable until then.
