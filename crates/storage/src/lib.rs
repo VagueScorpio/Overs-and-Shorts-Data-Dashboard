@@ -5,14 +5,22 @@ use chrono::{NaiveDate, SecondsFormat, Utc};
 use osd_engine::{Cents, CommentKind, Dataset, name_key};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
+
+mod compare;
+mod imports;
+mod people;
+
+pub use compare::{Change, Changes};
+pub use imports::ImportRow;
+pub use people::PersonRow;
 
 pub const FILE_NAME: &str = "over-short.db";
 
 /// Each step takes the database from version `index` to `index + 1`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("version2.sql")];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -22,14 +30,16 @@ pub enum StorageError {
         "This database was made by a newer version of the app (format {found}, this app knows {known}). Use the newer app to open it."
     )]
     TooNew { found: i64, known: i64 },
-    #[error("The file \"{0}\" has already been imported.")]
-    AlreadyImported(String),
-    #[error("There is already a figure for {attendant} at {site} on {day}. Nothing was imported.")]
+    #[error("The file \"{0}\" was chosen twice. Nothing was imported.")]
+    SameFileTwice(String),
+    #[error("{attendant} has two figures at {site} on {day}, so nothing was changed.")]
     DuplicateDay { site: String, attendant: String, day: NaiveDate },
-    #[error("There are already receipts for {site} on {day}. Nothing was imported.")]
+    #[error("{site} has two sets of receipts for {day}, so nothing was imported.")]
     DuplicateReceipts { site: String, day: NaiveDate },
     #[error("A record points to a file that was not supplied. Nothing was imported.")]
     MissingSource,
+    #[error("That attendant is no longer in the database.")]
+    NoSuchPerson,
     #[error("Cancelled. Nothing was imported.")]
     Cancelled,
     #[error("Database problem: {0}")]
@@ -56,6 +66,35 @@ pub struct DataKey(pub [u8; 32]);
 pub enum BatchKind {
     Sample,
     Import,
+}
+
+/// One import, with everything the user decided about it.
+#[derive(Clone, Copy)]
+pub struct Import<'a> {
+    pub kind: BatchKind,
+    pub data: &'a Dataset,
+    pub profile: &'a str,
+    pub profile_json: &'a str,
+    /// What the checks found, as JSON.
+    pub report: &'a str,
+    /// True keeps older figures that this import does not have.
+    pub keep_missing: bool,
+    pub answers: &'a [NameAnswer],
+}
+
+impl<'a> Import<'a> {
+    pub fn new(kind: BatchKind, data: &'a Dataset) -> Import<'a> {
+        Import { kind, data, profile: "", profile_json: "", report: "", keep_missing: false, answers: &[] }
+    }
+}
+
+/// The user's answer to "are these two names the same person?"
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameAnswer {
+    pub site: String,
+    pub name: String,
+    pub other: String,
+    pub same: bool,
 }
 
 impl BatchKind {
@@ -132,10 +171,14 @@ impl Store {
 
     /// Saves one import. It all goes in or none of it does.
     /// `progress` gets a fraction from 0 to 1 and returns false to cancel.
-    pub fn add(&mut self, kind: BatchKind, data: &Dataset, mut progress: impl FnMut(f32) -> bool) -> Result<i64> {
+    pub fn add(&mut self, import: Import<'_>, mut progress: impl FnMut(f32) -> bool) -> Result<i64> {
+        let data = import.data;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        tx.execute("INSERT INTO batch (kind, created_at) VALUES (?1, ?2)", params![kind.as_str(), now])?;
+        tx.execute(
+            "INSERT INTO batch (kind, created_at, profile, profile_json, report, keeps_missing) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![import.kind.as_str(), now, import.profile, import.profile_json, import.report, import.keep_missing],
+        )?;
         let batch = tx.last_insert_rowid();
 
         let mut files = Vec::with_capacity(data.files.len());
@@ -145,7 +188,7 @@ impl Store {
                 "INSERT INTO source_file (batch_id, name, sha256, content) VALUES (?1, ?2, ?3, ?4)",
                 params![batch, f.name, hash, f.bytes],
             )
-            .map_err(|e| on_duplicate(e, || StorageError::AlreadyImported(f.name.clone())))?;
+            .map_err(|e| on_duplicate(e, || StorageError::SameFileTwice(f.name.clone())))?;
             files.push(tx.last_insert_rowid());
         }
         let file = |i: usize| files.get(i).copied().ok_or(StorageError::MissingSource);
@@ -176,14 +219,24 @@ impl Store {
                     })?;
             }
             let mut receipts = tx.prepare(
-                "INSERT INTO site_day (batch_id, site_id, day, cash_cents, card_cents, file_id, tab, cell) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                "INSERT INTO site_day (batch_id, site_id, day, cash_cents, card_cents, file_id, tab, cell, card_cells) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             )?;
             for d in &data.site_days {
                 tick()?;
                 let site = ids.site(&tx, &d.site)?;
                 let s = &d.source;
                 receipts
-                    .execute(params![batch, site, d.day.to_string(), d.cash.0, d.card.0, file(s.file)?, s.tab, s.cell])
+                    .execute(params![
+                        batch,
+                        site,
+                        d.day.to_string(),
+                        d.cash.0,
+                        d.card.0,
+                        file(s.file)?,
+                        s.tab,
+                        s.cell,
+                        d.card_cells
+                    ])
                     .map_err(|err| {
                         on_duplicate(err, || StorageError::DuplicateReceipts { site: d.site.clone(), day: d.day })
                     })?;
@@ -214,6 +267,23 @@ impl Store {
                 ])?;
             }
         }
+        {
+            let mut covered =
+                tx.prepare("INSERT OR IGNORE INTO covered (site_id, day, batch_id) VALUES (?1, ?2, ?3)")?;
+            let days: HashSet<(&str, NaiveDate)> = data
+                .covered
+                .iter()
+                .map(|(s, d)| (s.as_str(), *d))
+                .chain(data.entries.iter().map(|e| (e.site.as_str(), e.day)))
+                .chain(data.site_days.iter().map(|d| (d.site.as_str(), d.day)))
+                .chain(data.comments.iter().map(|c| (c.site.as_str(), c.day)))
+                .collect();
+            for (site, day) in days {
+                covered.execute(params![ids.site(&tx, site)?, day.to_string(), batch])?;
+            }
+        }
+        people::apply_answers(&tx, import.answers)?;
+        refresh(&tx)?;
         if !progress(1.0) {
             return Err(StorageError::Cancelled);
         }
@@ -225,6 +295,8 @@ impl Store {
     pub fn roll_back(&mut self, batch: i64) -> Result<bool> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found = tx.execute("DELETE FROM batch WHERE id = ?1", [batch])? > 0;
+        // Undo reads better as "put back the older figures", so keep the people
+        // those figures belong to and drop only names with nothing left.
         tx.execute(
             "DELETE FROM attendant WHERE NOT EXISTS (SELECT 1 FROM entry WHERE attendant_id = attendant.id)
              AND NOT EXISTS (SELECT 1 FROM comment WHERE attendant_id = attendant.id)",
@@ -233,9 +305,11 @@ impl Store {
         tx.execute(
             "DELETE FROM site WHERE NOT EXISTS (SELECT 1 FROM attendant WHERE site_id = site.id)
              AND NOT EXISTS (SELECT 1 FROM site_day WHERE site_id = site.id)
-             AND NOT EXISTS (SELECT 1 FROM comment WHERE site_id = site.id)",
+             AND NOT EXISTS (SELECT 1 FROM comment WHERE site_id = site.id)
+             AND NOT EXISTS (SELECT 1 FROM covered WHERE site_id = site.id)",
             [],
         )?;
+        refresh(&tx)?;
         tx.commit()?;
         // Rebuild the file so it gives the freed space back.
         self.db.execute_batch("VACUUM")?;
@@ -250,8 +324,10 @@ impl Store {
 
     pub fn counts(&self) -> Result<Counts> {
         Ok(self.db.query_row(
-            "SELECT (SELECT count(*) FROM site), (SELECT count(*) FROM attendant), (SELECT count(*) FROM entry),
-                    (SELECT count(*) FROM site_day), (SELECT count(*) FROM comment), (SELECT count(*) FROM source_file)",
+            "SELECT (SELECT count(DISTINCT a.site_id) FROM entry e JOIN attendant a ON a.id = e.attendant_id WHERE e.live),
+                    (SELECT count(DISTINCT a.person_id) FROM entry e JOIN attendant a ON a.id = e.attendant_id WHERE e.live),
+                    (SELECT count(*) FROM entry WHERE live), (SELECT count(*) FROM site_day WHERE live),
+                    (SELECT count(*) FROM comment WHERE live), (SELECT count(*) FROM source_file)",
             [],
             |r| {
                 Ok(Counts {
@@ -266,22 +342,19 @@ impl Store {
         )?)
     }
 
-    /// Every figure, newest first.
+    /// Every figure in view, newest first.
     pub fn entries(&self) -> Result<Vec<EntryRow>> {
         let mut q = self.db.prepare(
-            "SELECT e.id, e.day, s.name, a.name, e.cents, f.name, e.tab, e.cell
+            "SELECT e.id, e.day, s.name, p.name, e.cents, f.name, e.tab, e.cell
              FROM entry e JOIN attendant a ON a.id = e.attendant_id JOIN site s ON s.id = a.site_id
-             JOIN source_file f ON f.id = e.file_id
-             ORDER BY e.day DESC, s.name, a.name",
+             JOIN attendant p ON p.id = a.person_id JOIN source_file f ON f.id = e.file_id
+             WHERE e.live ORDER BY e.day DESC, s.name, p.name",
         )?;
         let rows = q
             .query_map([], |r| {
-                let day: String = r.get(1)?;
                 Ok(EntryRow {
                     id: r.get(0)?,
-                    day: day.parse().map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
-                    })?,
+                    day: day_at(r, 1)?,
                     site: r.get(2)?,
                     attendant: r.get(3)?,
                     amount: Cents(r.get(4)?),
@@ -300,6 +373,31 @@ impl Store {
         let orphans = self.db.prepare("PRAGMA foreign_key_check")?.exists([])?;
         Ok(answer == "ok" && !orphans)
     }
+}
+
+/// Works out the view again after any change, and refuses a change that would
+/// give one person two figures on one day at one site.
+fn refresh(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("refresh.sql"))?;
+    let clash = tx
+        .query_row(
+            "SELECT s.name, p.name, e.day FROM entry e JOIN attendant a ON a.id = e.attendant_id
+             JOIN attendant p ON p.id = a.person_id JOIN site s ON s.id = a.site_id
+             WHERE e.live AND e.cents <> 0 GROUP BY a.person_id, a.site_id, e.day HAVING count(*) > 1
+             ORDER BY e.day LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, day_at(r, 2)?)),
+        )
+        .optional()?;
+    match clash {
+        Some((site, attendant, day)) => Err(StorageError::DuplicateDay { site, attendant, day }),
+        None => Ok(()),
+    }
+}
+
+fn day_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<NaiveDate> {
+    let day: String = r.get(i)?;
+    day.parse().map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e)))
 }
 
 fn on_duplicate(e: rusqlite::Error, friendly: impl FnOnce() -> StorageError) -> StorageError {
@@ -363,6 +461,7 @@ impl Ids {
             tx.query_row("SELECT id FROM attendant WHERE site_id = ?1 AND key = ?2", params![site, key.1], |r| {
                 r.get(0)
             })?;
+        tx.execute("UPDATE attendant SET person_id = id WHERE id = ?1 AND person_id IS NULL", [id])?;
         self.attendants.insert(key, id);
         Ok(id)
     }

@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Theme, Ui};
 use egui_extras::{Column, TableBuilder};
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
 use osd_engine::{Cents, Summary};
-use osd_storage::{BatchKind, Counts, EntryRow, FILE_NAME, StorageError, Store};
+use osd_storage::{BatchKind, Counts, EntryRow, FILE_NAME, Import, StorageError, Store};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -308,7 +308,7 @@ impl Dashboard {
                 other => other.map_err(|e| e.to_string())?,
             };
             let mut store = Store::open(&path, None).map_err(|e| e.to_string())?;
-            match store.add(BatchKind::Sample, &data, |f| p.report(0.5 + f * 0.5)) {
+            match store.add(Import::new(BatchKind::Sample, &data), |f| p.report(0.5 + f * 0.5)) {
                 Ok(_) => Ok(true),
                 Err(StorageError::Cancelled) => Ok(false),
                 Err(e) => Err(e.to_string()),

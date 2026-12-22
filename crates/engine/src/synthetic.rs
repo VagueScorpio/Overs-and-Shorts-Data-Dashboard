@@ -195,7 +195,16 @@ fn write_month(
             sheet.write_with_format(row, CASH_COL + 1 + c, part.dollars(), &style.over)?;
             card += part;
         }
-        out.site_days.push(SiteDay { site: site.to_owned(), day: *day, cash, card, source: source(row, CASH_COL) });
+        let card_cells = format!("{}-{}", cell_name(row, CASH_COL + 1), cell_name(row, CASH_COL + CARD_COLS));
+        out.covered.push((site.to_owned(), *day));
+        out.site_days.push(SiteDay {
+            site: site.to_owned(),
+            day: *day,
+            cash,
+            card,
+            source: source(row, CASH_COL),
+            card_cells,
+        });
     }
 
     for (col, person) in (1u16..).zip(crew) {

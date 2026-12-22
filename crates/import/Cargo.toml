@@ -1,0 +1,26 @@
+[package]
+name = "osd-import"
+description = "Reads spreadsheets and applies layout profiles. Works from bytes, never from disk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+osd-engine.workspace = true
+calamine.workspace = true
+chrono.workspace = true
+encoding_rs.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+rust_xlsxwriter.workspace = true
+
+[lints]
+workspace = true

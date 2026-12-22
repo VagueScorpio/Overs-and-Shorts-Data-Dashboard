@@ -495,6 +495,7 @@ dependencies = [
  "atoi_simd",
  "byteorder",
  "cfb",
+ "chrono",
  "codepage",
  "encoding_rs",
  "fast-float2",
@@ -1547,6 +1548,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
 name = "jni"
 version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2340,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "osd-engine"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -2349,8 +2356,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "osd-import"
+version = "1.1.0"
+dependencies = [
+ "calamine",
+ "chrono",
+ "encoding_rs",
+ "osd-engine",
+ "quick-xml 0.42.0",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
 name = "osd-storage"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "osd-engine",
@@ -2362,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "over-short-dashboard"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -2963,6 +2986,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -4383,6 +4419,12 @@ name = "zlib-rs"
 version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zopfli"

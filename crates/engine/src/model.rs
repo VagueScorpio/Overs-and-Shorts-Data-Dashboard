@@ -30,6 +30,8 @@ pub struct SiteDay {
     pub cash: Cents,
     pub card: Cents,
     pub source: CellRef,
+    /// The card cells added up, such as `Y5-AD5`. Empty if there are none.
+    pub card_cells: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,9 @@ pub struct Dataset {
     pub entries: Vec<Entry>,
     pub site_days: Vec<SiteDay>,
     pub comments: Vec<Comment>,
+    /// Every site and day the files speak for, even where all cells are blank.
+    /// A newer import replaces older figures for exactly these.
+    pub covered: Vec<(String, NaiveDate)>,
 }
 
 /// Names match only after trimming spaces and ignoring case. Runs of spaces
