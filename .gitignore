@@ -1,0 +1,61 @@
+# Build output
+target/
+dist/
+
+# App data and exports (may hold real employee data)
+data/
+exports/
+backups/
+
+# Spreadsheets
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+*.ods
+*.csv
+*.tsv
+
+# Documents and scans
+*.pdf
+*.doc
+*.docx
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.bmp
+
+# Databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.*
+credentials*
+
+# Archives and logs
+*.zip
+*.log
+
+# Editor, OS and local tool settings
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini
+
+# The only exception: synthetic test fixtures with made-up names and sites
+!tests/fixtures/synthetic/
+!tests/fixtures/synthetic/**
