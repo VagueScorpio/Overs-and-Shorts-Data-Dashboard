@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
 
+/// `Ok(false)` means the user cancelled and nothing was changed.
+pub type Outcome = Result<bool, String>;
+
 #[derive(Default)]
 struct Shared {
     percent: AtomicU32,
@@ -13,8 +16,10 @@ struct Shared {
 
 pub struct Job {
     pub label: &'static str,
+    /// False when the work is one step that cannot be measured or stopped.
+    pub shows_progress: bool,
     shared: Arc<Shared>,
-    worker: Option<JoinHandle<Result<(), String>>>,
+    worker: Option<JoinHandle<Outcome>>,
 }
 
 pub struct Progress {
@@ -36,8 +41,9 @@ impl Progress {
 impl Job {
     pub fn start(
         label: &'static str,
+        shows_progress: bool,
         ctx: &egui::Context,
-        work: impl FnOnce(&Progress) -> Result<(), String> + Send + 'static,
+        work: impl FnOnce(&Progress) -> Outcome + Send + 'static,
     ) -> Job {
         let shared = Arc::new(Shared::default());
         let progress = Progress { shared: shared.clone(), ctx: ctx.clone() };
@@ -52,7 +58,7 @@ impl Job {
             let _wake = Wake(progress.ctx.clone());
             work(&progress)
         });
-        Job { label, shared, worker: Some(worker) }
+        Job { label, shows_progress, shared, worker: Some(worker) }
     }
 
     pub fn fraction(&self) -> f32 {
@@ -68,7 +74,7 @@ impl Job {
     }
 
     /// The outcome, once the work has ended.
-    pub fn finished(&mut self) -> Option<Result<(), String>> {
+    pub fn finished(&mut self) -> Option<Outcome> {
         if !self.worker.as_ref()?.is_finished() {
             return None;
         }

@@ -1,7 +1,7 @@
 //! Drives the real window code without a visible window.
 //! Set OSD_SHOTS to a folder to save pictures of each screen.
 
-use eframe::egui::{Theme, vec2};
+use eframe::egui::{Key, Theme, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use osd_engine::synthetic::Plan;
@@ -13,6 +13,10 @@ use tempfile::tempdir;
 type Window = Harness<'static, Option<Dashboard>>;
 
 fn open(dir: &Path, theme: Theme, scale: f32) -> Window {
+    open_with(dir, theme, scale, Plan::SMALL)
+}
+
+fn open_with(dir: &Path, theme: Theme, scale: f32, plan: Plan) -> Window {
     let dir = dir.to_owned();
     let mut builder =
         Harness::builder().with_size(vec2(1200.0, 760.0) / scale).with_pixels_per_point(scale).with_theme(theme);
@@ -21,7 +25,7 @@ fn open(dir: &Path, theme: Theme, scale: f32) -> Window {
     }
     builder.build_ui_state(
         move |ui, state: &mut Option<Dashboard>| {
-            state.get_or_insert_with(|| Dashboard::start(dir.clone(), ui.ctx()).with_sample_plan(Plan::SMALL)).show(ui);
+            state.get_or_insert_with(|| Dashboard::start(dir.clone(), ui.ctx()).with_sample_plan(plan)).show(ui);
         },
         None,
     )
@@ -145,4 +149,96 @@ fn blocked_folder_and_damaged_database_are_explained() {
     w.run();
     w.get_by_label("The database did not open");
     assert_eq!(std::fs::read(&file).unwrap(), [7u8; 8192], "the damaged file is left alone");
+}
+
+#[test]
+fn cancel_says_nothing_was_loaded() {
+    let dir = tempdir().unwrap();
+    let mut w = open_with(dir.path(), Theme::Light, 1.0, Plan::FULL);
+    w.run();
+    w.get_by_label("Load sample data").click();
+    w.step();
+    w.step();
+    w.get_by_label("Cancel").click();
+    wait(&mut w);
+    w.get_by_label("Cancelled. Nothing was loaded.");
+    w.get_by_label("Nothing here yet");
+    w.get_by_label("Dismiss").click();
+    w.run();
+    assert!(w.query_by_label("Cancelled. Nothing was loaded.").is_none());
+}
+
+#[test]
+fn second_copy_is_turned_away() {
+    let dir = tempdir().unwrap();
+    let mut first = open(dir.path(), Theme::Light, 1.0);
+    first.run();
+    let mut second = open(dir.path(), Theme::Light, 1.0);
+    second.run();
+    second.get_by_label("The app is already open");
+    drop(second);
+    drop(first);
+    let mut third = open(dir.path(), Theme::Light, 1.0);
+    third.run();
+    third.get_by_label("Nothing here yet");
+}
+
+#[test]
+fn theme_picked_during_a_job_is_kept_on_close() {
+    let dir = tempdir().unwrap();
+    let mut w = open_with(dir.path(), Theme::Light, 1.0, Plan::FULL);
+    w.run();
+    w.get_by_label("Load sample data").click();
+    w.step();
+    w.step();
+    w.get_by_label("Use dark theme").click();
+    w.step();
+    assert!(w.state().as_ref().unwrap().is_busy(), "the job must still be running");
+    w.state_mut().as_mut().unwrap().close();
+    drop(w);
+    let mut w = open(dir.path(), Theme::Light, 1.0);
+    w.run();
+    w.get_by_label("Use light theme");
+}
+
+#[test]
+fn keys_scroll_the_data_table() {
+    let dir = tempdir().unwrap();
+    let mut w = open(dir.path(), Theme::Light, 1.0);
+    w.run();
+    w.get_by_label("Load sample data").click();
+    wait(&mut w);
+    w.get_by_label("Data table").click();
+    w.run();
+    let sees = |w: &Window, day: &str| w.query_all_by_label_contains(day).count() > 0;
+    assert!(sees(&w, "Dec 31, 2024"));
+    w.key_press(Key::End);
+    w.run();
+    assert!(sees(&w, "Jan 1, 2024") && !sees(&w, "Dec 31, 2024"));
+    w.key_press(Key::PageUp);
+    w.run();
+    assert!(!sees(&w, "Jan 1, 2024"));
+    w.key_press(Key::Home);
+    w.run();
+    assert!(sees(&w, "Dec 31, 2024"));
+    w.key_press(Key::PageDown);
+    w.run();
+    assert!(!sees(&w, "Dec 31, 2024"));
+    shot(&mut w, "8-table-keys.png");
+}
+
+/// The smallest size the window allows.
+#[test]
+fn amounts_show_in_the_smallest_window() {
+    let dir = tempdir().unwrap();
+    let mut w = open(dir.path(), Theme::Light, 1.0);
+    w.set_size(vec2(800.0, 480.0));
+    w.run();
+    w.get_by_label("Load sample data").click();
+    wait(&mut w);
+    w.get_by_label("Data table").click();
+    w.run();
+    let amount = w.get_by_label("Amount").rect();
+    assert!(w.ctx.content_rect().x_range().contains(amount.right() + 16.0), "{amount:?}");
+    shot(&mut w, "9-table-smallest.png");
 }

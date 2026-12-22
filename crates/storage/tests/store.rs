@@ -179,3 +179,59 @@ fn many_threads_can_open_and_write() {
         }
     });
 }
+
+/// "Removed" has to mean gone from the file, not just from the screen.
+#[test]
+fn removed_data_cannot_be_read_from_the_file() {
+    let data = sample();
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    // The window keeps its own connection open while a job removes data.
+    let window = Store::open(&path, None).unwrap();
+    let empty = fs::metadata(&path).unwrap().len();
+    let mut job = Store::open(&path, None).unwrap();
+    let batch = job.add(BatchKind::Sample, &data, |_| true).unwrap();
+    let words =
+        [data.entries[0].attendant.as_str(), &data.comments[0].author, &data.comments[0].text, &data.files[0].name];
+    for w in words {
+        assert!(on_disk(dir.path(), w.as_bytes()), "the check can see {w} before removal");
+    }
+    job.roll_back(batch).unwrap();
+    for w in words {
+        assert!(!on_disk(dir.path(), w.as_bytes()), "{w} is still in the file");
+    }
+    assert!(fs::metadata(&path).unwrap().len() <= empty, "the space was given back");
+    assert_eq!(window.counts().unwrap(), Default::default());
+}
+
+/// Copies the files at the worst moment, as if the power went out there, then
+/// opens the copy.
+#[test]
+fn power_loss_mid_save_loses_nothing_already_saved() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join(FILE_NAME), None).unwrap();
+    store.set_setting("theme", "dark").unwrap();
+    let before = fs::metadata(dir.path().join(FILE_NAME)).unwrap().len();
+    let crashed = tempdir().unwrap();
+    let mut half_written = false;
+    let data = generate(Plan::FULL, |_| true).unwrap();
+    store
+        .add(BatchKind::Import, &data, |p| {
+            if p > 0.9 && p < 1.0 && !half_written {
+                for f in fs::read_dir(dir.path()).unwrap() {
+                    let f = f.unwrap();
+                    fs::copy(f.path(), crashed.path().join(f.file_name())).unwrap();
+                }
+                let journal = crashed.path().join(format!("{FILE_NAME}-journal"));
+                half_written = journal.exists() && fs::metadata(crashed.path().join(FILE_NAME)).unwrap().len() > before;
+            }
+            true
+        })
+        .unwrap();
+    assert!(half_written, "the copy must really be caught halfway");
+
+    let recovered = Store::open(&crashed.path().join(FILE_NAME), None).unwrap();
+    assert!(recovered.is_healthy().unwrap());
+    assert_eq!(recovered.counts().unwrap(), Default::default());
+    assert_eq!(recovered.setting("theme").unwrap().as_deref(), Some("dark"));
+}

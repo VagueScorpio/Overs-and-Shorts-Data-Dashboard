@@ -15,6 +15,9 @@ WHAT CHANGED
     4 sites.
   - Light and dark themes. The choice is remembered.
   - If the data folder is read-only, the app says so and asks for another.
+  - Only one copy of the app can use a data folder at a time.
+  - The app warns when its data folder is inside OneDrive.
+  - Removed data is wiped from the file, not just hidden.
 
 WHY
   - Everything later depends on correct money math and safe storage, so
@@ -28,6 +31,10 @@ HOW
     many locked drawers, so encryption and backup have one thing to protect.
   - The database library can already encrypt. Tests confirm that an encrypted
     file shows nothing readable and refuses a wrong key.
+
+TESTING
+  - Hands-on testing found 14 problems, all fixed. See
+    docs/TEST-NOTES-v1.0.md.
 
 NOT IN THIS VERSION
   - Importing your own spreadsheets. That is version 1.1.

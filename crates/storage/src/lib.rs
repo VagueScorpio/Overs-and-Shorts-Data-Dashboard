@@ -16,7 +16,7 @@ const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    #[error("This database is locked with a password, the password is wrong, or the file is damaged.")]
+    #[error("The file is damaged, or it is locked with a password.")]
     WrongKeyOrDamaged,
     #[error(
         "This database was made by a newer version of the app (format {found}, this app knows {known}). Use the newer app to open it."
@@ -108,6 +108,9 @@ impl Store {
         // Scratch tables stay in memory, so nothing readable reaches the disk.
         db.pragma_update(None, "temp_store", "MEMORY")?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // Overwrite removed data. Without this, SQLite only marks the space as
+        // free and the old names stay readable in the file.
+        db.pragma_update_and_check(None, "secure_delete", true, |_| Ok(()))?;
         // A plain rollback journal with full syncing: one tidy file between
         // changes, and safe if a USB stick is pulled out.
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -234,6 +237,8 @@ impl Store {
             [],
         )?;
         tx.commit()?;
+        // Rebuild the file so it gives the freed space back.
+        self.db.execute_batch("VACUUM")?;
         Ok(found)
     }
 

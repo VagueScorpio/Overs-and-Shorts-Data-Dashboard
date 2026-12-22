@@ -1,10 +1,11 @@
 use crate::folder;
-use crate::job::Job;
+use crate::job::{Job, Outcome};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Theme, Ui};
 use egui_extras::{Column, TableBuilder};
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
 use osd_engine::{Cents, Summary};
 use osd_storage::{BatchKind, Counts, EntryRow, FILE_NAME, StorageError, Store};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,15 +15,10 @@ enum Page {
 }
 
 enum Stage {
-    /// The data folder cannot be written to.
-    NeedFolder {
-        tried: PathBuf,
-        reason: String,
-    },
-    /// The folder is fine but the database in it will not open.
-    Unopened {
-        path: PathBuf,
-        reason: String,
+    /// The app cannot work in this folder, and says why.
+    Blocked {
+        title: &'static str,
+        text: String,
     },
     Ready(Box<Session>),
 }
@@ -34,10 +30,13 @@ struct Session {
     summary: Summary,
     counts: Counts,
     has_sample: bool,
+    in_onedrive: bool,
+    /// Held open so a second copy of the app cannot use the same folder.
+    _claim: File,
 }
 
 impl Session {
-    fn open(dir: &Path) -> Result<Session, StorageError> {
+    fn open(dir: &Path, claim: File) -> Result<Session, StorageError> {
         let mut s = Session {
             dir: dir.to_owned(),
             store: Store::open(&dir.join(FILE_NAME), None)?,
@@ -45,6 +44,8 @@ impl Session {
             summary: Summary::default(),
             counts: Counts::default(),
             has_sample: false,
+            in_onedrive: folder::is_in_onedrive(dir),
+            _claim: claim,
         };
         s.reload()?;
         Ok(s)
@@ -68,6 +69,7 @@ pub struct Dashboard {
     /// A theme choice not saved yet, because a job is using the database.
     unsaved_theme: Option<Theme>,
     sample_plan: Plan,
+    table: TableScroll,
 }
 
 impl Dashboard {
@@ -75,11 +77,12 @@ impl Dashboard {
         set_look(ctx);
         let mut d = Dashboard {
             job: None,
-            stage: Stage::NeedFolder { tried: PathBuf::new(), reason: String::new() },
+            stage: Stage::Blocked { title: "", text: String::new() },
             page: Page::Home,
             problem: None,
             unsaved_theme: None,
             sample_plan: Plan::FULL,
+            table: TableScroll::default(),
         };
         d.use_folder(dir, ctx);
         d
@@ -96,20 +99,14 @@ impl Dashboard {
     }
 
     fn use_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
-        self.stage = match folder::check(&dir) {
-            Err(e) => Stage::NeedFolder { tried: dir, reason: e.to_string() },
-            Ok(()) => match Session::open(&dir) {
-                Err(e) => Stage::Unopened { path: dir.join(FILE_NAME), reason: e.to_string() },
-                Ok(s) => {
-                    match s.store.setting("theme") {
-                        Ok(Some(t)) if t == "dark" => ctx.set_theme(Theme::Dark),
-                        Ok(Some(t)) if t == "light" => ctx.set_theme(Theme::Light),
-                        _ => {}
-                    }
-                    Stage::Ready(Box::new(s))
-                }
-            },
-        };
+        self.stage = open_folder(&dir);
+        if let Stage::Ready(s) = &self.stage {
+            match s.store.setting("theme") {
+                Ok(Some(t)) if t == "dark" => ctx.set_theme(Theme::Dark),
+                Ok(Some(t)) if t == "light" => ctx.set_theme(Theme::Light),
+                _ => {}
+            }
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -117,23 +114,17 @@ impl Dashboard {
         self.save_theme();
         match &self.stage {
             Stage::Ready(_) => self.show_ready(ui),
-            Stage::NeedFolder { tried, reason } => {
-                let text = format!(
-                    "The app keeps everything in a \"data\" folder beside itself, but it cannot write there.\n\n\
-                     Folder: {}\nReason: {reason}\n\n\
-                     Choose another folder. Nothing is remembered between runs in a read-only place, so the app will ask again next time.",
-                    tried.display()
-                );
-                self.show_blocked(ui, "This folder is read-only", &text);
-            }
-            Stage::Unopened { path, reason } => {
-                let text = format!(
-                    "{reason}\n\nFile: {}\n\nThe file has not been changed. You can choose another folder to work in.",
-                    path.display()
-                );
-                self.show_blocked(ui, "The database did not open", &text);
+            Stage::Blocked { title, text } => {
+                let (title, text) = (*title, text.clone());
+                self.show_blocked(ui, title, &text);
             }
         }
+    }
+
+    /// Stops any running job, then saves what is still waiting.
+    pub fn close(&mut self) {
+        self.job = None;
+        self.save_theme();
     }
 
     fn show_blocked(&mut self, ui: &mut Ui, title: &str, text: &str) {
@@ -147,8 +138,13 @@ impl Dashboard {
                 ui.label(text);
                 ui.add_space(16.0);
                 if ui.button("Choose a folder…").clicked() {
-                    chosen = rfd::FileDialog::new().set_title("Choose where to keep the data").pick_folder();
+                    chosen = rfd::FileDialog::new()
+                        .set_title("Choose where to keep the data")
+                        .set_directory(folder::app_folder())
+                        .pick_folder();
                 }
+                ui.add_space(12.0);
+                ui.weak("Avoid folders that copy themselves to the cloud, such as OneDrive.");
             });
         });
         if let Some(dir) = chosen {
@@ -185,23 +181,25 @@ impl Dashboard {
             } else if self.page == Page::Home {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.show_home(ui));
             } else {
-                show_table(ui, &s.rows);
+                show_table(ui, &s.rows, &mut self.table);
             }
         });
     }
 
     fn show_messages(&mut self, ui: &mut Ui) {
         if let Some(job) = &self.job {
-            egui::Panel::bottom("job").show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+            egui::Panel::bottom("job").resizable(false).exact_size(44.0).show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
                     ui.label(if job.is_stopping() { "Stopping…" } else { job.label });
-                    ui.add(egui::ProgressBar::new(job.fraction()).desired_width(260.0).show_percentage());
-                    if ui.add_enabled(!job.is_stopping(), egui::Button::new("Cancel")).clicked() {
-                        job.cancel();
+                    if job.shows_progress {
+                        ui.add(egui::ProgressBar::new(job.fraction()).desired_width(260.0).show_percentage());
+                        if ui.add_enabled(!job.is_stopping(), egui::Button::new("Cancel")).clicked() {
+                            job.cancel();
+                        }
+                    } else {
+                        ui.spinner();
                     }
                 });
-                ui.add_space(6.0);
             });
         }
         if let Some(problem) = self.problem.clone() {
@@ -238,6 +236,7 @@ impl Dashboard {
     fn show_home(&mut self, ui: &mut Ui) {
         let Stage::Ready(s) = &self.stage else { return };
         let (sum, counts, dir) = (s.summary, s.counts, s.dir.display().to_string());
+        let in_onedrive = s.in_onedrive;
         let (has_sample, first, last) = (s.has_sample, s.rows.last().map(|r| r.day), s.rows.first().map(|r| r.day));
         ui.add_space(8.0);
         ui.heading("Home");
@@ -287,6 +286,9 @@ impl Dashboard {
             if counts.files == 1 { "file" } else { "files" }
         ));
         ui.weak(format!("Stored in {dir}"));
+        if in_onedrive {
+            ui.label("This folder is inside OneDrive, so Windows may copy your data to the cloud. To keep it on this PC, move the app and its data folder somewhere else.");
+        }
         if has_sample {
             ui.add_space(16.0);
             ui.label("This is made-up sample data. The names and sites are invented.");
@@ -300,14 +302,15 @@ impl Dashboard {
         let Stage::Ready(s) = &self.stage else { return };
         let (path, plan) = (s.dir.join(FILE_NAME), self.sample_plan);
         self.problem = None;
-        self.job = Some(Job::start("Making sample data", ctx, move |p| {
+        self.job = Some(Job::start("Making sample data", true, ctx, move |p| {
             let data = match generate(plan, |f| p.report(f * 0.5)) {
-                Err(SyntheticError::Cancelled) => return Ok(()),
+                Err(SyntheticError::Cancelled) => return Ok(false),
                 other => other.map_err(|e| e.to_string())?,
             };
             let mut store = Store::open(&path, None).map_err(|e| e.to_string())?;
             match store.add(BatchKind::Sample, &data, |f| p.report(0.5 + f * 0.5)) {
-                Err(StorageError::Cancelled) | Ok(_) => Ok(()),
+                Ok(_) => Ok(true),
+                Err(StorageError::Cancelled) => Ok(false),
                 Err(e) => Err(e.to_string()),
             }
         }));
@@ -317,26 +320,27 @@ impl Dashboard {
         let Stage::Ready(s) = &self.stage else { return };
         let path = s.dir.join(FILE_NAME);
         self.problem = None;
-        self.job = Some(Job::start("Removing sample data", ctx, move |p| {
+        self.job = Some(Job::start("Removing sample data", false, ctx, move |_| {
             let remove = || -> Result<(), StorageError> {
                 let mut store = Store::open(&path, None)?;
-                let batches = store.batches(BatchKind::Sample)?;
-                for (i, batch) in batches.iter().enumerate() {
-                    if !p.report(i as f32 / batches.len() as f32) {
-                        break;
-                    }
-                    store.roll_back(*batch)?;
+                for batch in store.batches(BatchKind::Sample)? {
+                    store.roll_back(batch)?;
                 }
                 Ok(())
             };
-            remove().map_err(|e| e.to_string())
+            remove().map(|()| true).map_err(|e| e.to_string())
         }));
     }
 
     fn finish_job(&mut self) {
         let Some(outcome) = self.job.as_mut().and_then(Job::finished) else { return };
         self.job = None;
-        self.problem = outcome.err();
+        self.table = TableScroll::default();
+        self.problem = match outcome {
+            Outcome::Ok(true) => None,
+            Outcome::Ok(false) => Some("Cancelled. Nothing was loaded.".to_owned()),
+            Outcome::Err(e) => Some(e),
+        };
         if let Stage::Ready(s) = &mut self.stage
             && let Err(e) = s.reload()
         {
@@ -357,6 +361,44 @@ impl Dashboard {
     }
 }
 
+fn open_folder(dir: &Path) -> Stage {
+    let read_only = |e: std::io::Error| Stage::Blocked {
+        title: "This folder is read-only",
+        text: format!(
+            "The app keeps everything in a \"data\" folder beside itself, but it cannot write there.\n\n\
+             Folder: {}\nReason: {e}\n\n\
+             Choose another folder. Nothing is remembered between runs in a read-only place, so the app will ask again next time.",
+            dir.display()
+        ),
+    };
+    if let Err(e) = folder::check(dir) {
+        return read_only(e);
+    }
+    let claim = match folder::claim(dir) {
+        Err(e) => return read_only(e),
+        Ok(Some(claim)) => claim,
+        Ok(None) => {
+            return Stage::Blocked {
+                title: "The app is already open",
+                text: format!(
+                    "Another copy of the app is using this folder. Close this window and use the other one, or choose a different folder.\n\nFolder: {}",
+                    dir.display()
+                ),
+            };
+        }
+    };
+    match Session::open(dir, claim) {
+        Ok(s) => Stage::Ready(Box::new(s)),
+        Err(e) => Stage::Blocked {
+            title: "The database did not open",
+            text: format!(
+                "{e}\n\nFile: {}\n\nThe file has not been changed. You can choose another folder to work in.",
+                dir.join(FILE_NAME).display()
+            ),
+        },
+    }
+}
+
 fn set_look(ctx: &egui::Context) {
     ctx.all_styles_mut(|s| {
         for (style, size) in [
@@ -368,6 +410,7 @@ fn set_look(ctx: &egui::Context) {
             s.text_styles.insert(style, egui::FontId::proportional(size));
         }
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
         s.visuals.override_text_color =
             Some(if s.visuals.dark_mode { Color32::from_gray(230) } else { Color32::BLACK });
@@ -409,13 +452,59 @@ fn card(ui: &mut Ui, title: &str, value: &str, amount: Option<Cents>, help: &str
         .on_hover_text(help);
 }
 
-fn show_table(ui: &mut Ui, rows: &[EntryRow]) {
+/// Where the data table is scrolled to, as of the last frame.
+#[derive(Default)]
+struct TableScroll {
+    top: f32,
+    page: f32,
+    max: f32,
+}
+
+impl TableScroll {
+    /// Where the keyboard asks to go, if anywhere.
+    fn key_target(&self, ui: &Ui) -> Option<f32> {
+        use egui::Key;
+        // The arrows move between buttons while one of them has the focus.
+        let free = ui.memory(|m| m.focused().is_none());
+        let to = ui.input(|i| {
+            if i.key_pressed(Key::Home) {
+                Some(0.0)
+            } else if i.key_pressed(Key::End) {
+                Some(self.max)
+            } else if i.key_pressed(Key::PageUp) {
+                Some(self.top - self.page)
+            } else if i.key_pressed(Key::PageDown) {
+                Some(self.top + self.page)
+            } else if free && i.key_pressed(Key::ArrowUp) {
+                Some(self.top - ROW_HEIGHT)
+            } else if free && i.key_pressed(Key::ArrowDown) {
+                Some(self.top + ROW_HEIGHT)
+            } else {
+                None
+            }
+        })?;
+        Some(to.clamp(0.0, self.max))
+    }
+}
+
+const ROW_HEIGHT: f32 = 24.0;
+
+fn show_table(ui: &mut Ui, rows: &[EntryRow], scroll: &mut TableScroll) {
+    let target = scroll.key_target(ui);
+    // Shorts end in a parenthesis. Leave overs the same room, so the decimal
+    // points line up.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let bracket = ui.painter().layout_no_wrap(")".to_owned(), font, Color32::BLACK).size().x;
     ui.add_space(8.0);
     ui.heading("Data table");
     ui.label(format!("{} records, newest first. Every figure shows the cell it came from.", count(rows.len() as u64)));
     ui.add_space(8.0);
     egui::ScrollArea::horizontal().show(ui, |ui| {
-        TableBuilder::new(ui)
+        let mut table = TableBuilder::new(ui);
+        if let Some(to) = target {
+            table = table.vertical_scroll_offset(to);
+        }
+        let shown = table
             .striped(true)
             .cell_layout(Layout::left_to_right(Align::Center))
             .column(Column::exact(132.0))
@@ -438,7 +527,7 @@ fn show_table(ui: &mut Ui, rows: &[EntryRow]) {
                 });
             })
             .body(|body| {
-                body.rows(24.0, rows.len(), |mut row| {
+                body.rows(ROW_HEIGHT, rows.len(), |mut row| {
                     let r = &rows[row.index()];
                     row.col(|ui| {
                         ui.label(r.day.format("%a %b %-d, %Y").to_string());
@@ -451,8 +540,12 @@ fn show_table(ui: &mut Ui, rows: &[EntryRow]) {
                     });
                     row.col(|ui| {
                         let color = amount_color(ui, r.amount);
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.colored_label(color, r.amount.to_string())
+                            if !r.amount.is_short() {
+                                ui.add_space(bracket);
+                            }
+                            ui.colored_label(color, r.amount.to_string());
                         });
                     });
                     row.col(|ui| {
@@ -461,5 +554,10 @@ fn show_table(ui: &mut Ui, rows: &[EntryRow]) {
                     });
                 });
             });
+        *scroll = TableScroll {
+            top: shown.state.clamped_offset().y,
+            page: shown.inner_rect.height(),
+            max: (shown.content_size.y - shown.inner_rect.height()).max(0.0),
+        };
     });
 }

@@ -10,14 +10,17 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_min_inner_size([800.0, 480.0])
             .with_icon(icon()),
+        centered: true,
         ..Default::default()
     };
     let started = eframe::run_native(
         TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(Window(Dashboard::start(folder::beside_exe(), &cc.egui_ctx))))),
+        Box::new(|cc| {
+            Ok(Box::new(Window { dashboard: Dashboard::start(folder::beside_exe(), &cc.egui_ctx), frames: 0 }))
+        }),
     );
     if let Err(e) = started {
         rfd::MessageDialog::new()
@@ -28,11 +31,27 @@ fn main() {
     }
 }
 
-struct Window(Dashboard);
+struct Window {
+    dashboard: Dashboard,
+    frames: u8,
+}
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.show(ui);
+        // Windows ignores a title bar color set before the window is showing,
+        // which left white text on a white bar in the dark theme. Set it again.
+        if self.frames < 3 {
+            self.frames += 1;
+            let dark = ui.visuals().dark_mode;
+            let theme = if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+            ui.ctx().request_repaint();
+        }
+        self.dashboard.show(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.dashboard.close();
     }
 }
 
