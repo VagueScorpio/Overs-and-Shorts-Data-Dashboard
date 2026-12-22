@@ -1,3 +1,8 @@
 # Build the C runtime into the exe, so a clean Windows PC needs nothing installed.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Each test window opens its own graphics device, about 0.5 GB apiece. Sixteen
+# at once can run a PC out of memory, and then the graphics driver crashes.
+[env]
+RUST_TEST_THREADS = "4"

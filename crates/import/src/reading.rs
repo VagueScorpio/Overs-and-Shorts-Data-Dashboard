@@ -679,3 +679,12 @@ fn sentence(e: &MoneyError) -> String {
     let mut chars = text.chars();
     chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect::<String>() + ".")
 }
+
+pub fn issues_to_json(issues: &[Issue]) -> String {
+    serde_json::to_string(issues).unwrap_or_default()
+}
+
+/// Empty if nothing was saved, as with imports made by version 1.0.
+pub fn issues_from_json(text: &str) -> Vec<Issue> {
+    serde_json::from_str(text).unwrap_or_default()
+}

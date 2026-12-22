@@ -2392,6 +2392,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "osd-engine",
+ "osd-import",
  "osd-storage",
  "rfd",
  "tempfile",

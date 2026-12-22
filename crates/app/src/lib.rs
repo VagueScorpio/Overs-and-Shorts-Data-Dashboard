@@ -2,6 +2,10 @@
 
 mod dashboard;
 pub mod folder;
+mod importing;
 mod job;
+mod look;
+mod pages;
+mod wizard;
 
 pub use dashboard::Dashboard;

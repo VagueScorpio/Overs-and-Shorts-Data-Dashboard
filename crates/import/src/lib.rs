@@ -12,4 +12,4 @@ mod reading;
 
 pub use book::{Book, Cell, CellComment, ReadError, Tab, Value};
 pub use profile::{Cols, MonthRule, Profile, Rows, SiteName, SiteRule};
-pub use reading::{Choices, Issue, Level, Reading, TabReport, read, show};
+pub use reading::{Choices, Issue, Level, Reading, TabReport, issues_from_json, issues_to_json, read, show};

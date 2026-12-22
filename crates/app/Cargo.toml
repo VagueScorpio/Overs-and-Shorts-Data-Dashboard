@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 osd-engine.workspace = true
+osd-import.workspace = true
 osd-storage.workspace = true
 chrono.workspace = true
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }

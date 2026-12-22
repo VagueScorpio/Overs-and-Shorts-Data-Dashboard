@@ -2,6 +2,7 @@ OVERS AND SHORTS DATA DASHBOARD: CHANGELOG
 
 TABLE OF CONTENTS
   1. Version 1.0 - Foundation (December 22, 2026)
+  2. Version 1.1 - Importing spreadsheets (December 22, 2026)
 
 
 ================================================================
@@ -39,3 +40,45 @@ TESTING
 NOT IN THIS VERSION
   - Importing your own spreadsheets. That is version 1.1.
   - Turning on encryption. That is version 1.7. Data is readable until then.
+
+
+================================================================
+2. VERSION 1.1 - IMPORTING SPREADSHEETS (December 22, 2026)
+================================================================
+
+WHAT CHANGED
+  - Import your own spreadsheets: xlsx, xlsm, xlsb, xls, ods, csv and tsv.
+    Choose them, or drop them on the window.
+  - A three-step wizard: show the app the layout, check what it read, then
+    see what will change before anything is saved.
+  - Layouts are saved as profiles. Pick rows and columns by clicking on a
+    preview of your sheet, or type them. Profiles can be exported and shared.
+  - Notes and comments come in with their figures, and are counted in and out.
+  - The total rows are added up again, and every mismatch is listed.
+  - Red numbers, brackets and minus signs are compared. If they disagree, the
+    app says so.
+  - Similar names are asked about, never joined for you.
+  - Importing the same months again shows every figure that would change.
+  - Every import can be undone from the new Imports page.
+  - A new People page joins two spellings of one person, and separates them.
+  - Letters outside Western European alphabets now show correctly.
+
+WHY
+  - The app is only useful with your own data in it, and only trustworthy if
+    you can see what it read and take it back.
+
+HOW
+  - Imports stack like sheets of tracing paper. A newer one covers an older
+    one for the same site and days. Undo lifts the top sheet, and the older
+    figures are still there underneath.
+  - A profile is like a stencil. It says where to look and holds no data.
+  - Your original files are only read. The app keeps its own copy.
+  - A database from version 1.0 is updated by itself the first time it opens.
+    After that, version 1.0 can no longer open it.
+
+LIMITS
+  - Colors, notes and comments can be read only from xlsx and xlsm files. For
+    other kinds, the app says so. Save them as xlsx in Excel first.
+
+TESTING
+  - See docs/TEST-NOTES-v1.1.md.

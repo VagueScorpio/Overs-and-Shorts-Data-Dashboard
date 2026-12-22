@@ -1,20 +1,39 @@
 use crate::folder;
-use crate::job::{Job, Outcome};
+use crate::importing::{ReadFiles, remove_sample};
+use crate::job::Job;
+use crate::look::{amount_color, count, set_look};
+use crate::pages::{ImportsPage, PeoplePage};
+use crate::wizard::{Checked, Wizard};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Theme, Ui};
 use egui_extras::{Column, TableBuilder};
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
 use osd_engine::{Cents, Summary};
-use osd_storage::{BatchKind, Counts, EntryRow, FILE_NAME, Import, StorageError, Store};
+use osd_storage::{BatchKind, Changes, Counts, EntryRow, FILE_NAME, Import, ImportRow, PersonRow, StorageError, Store};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+const NOT_LOADED: &str = "Cancelled. Nothing was loaded.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Home,
     Table,
+    Imports,
+    People,
 }
 
-enum Stage {
+/// What a finished job hands back.
+pub(crate) enum Done {
+    /// The database changed, or nothing needs saying.
+    Changed,
+    Cancelled(&'static str),
+    Read(Box<ReadFiles>),
+    Checked(Checked),
+    Compared(Changes),
+    Imported,
+}
+
+pub(crate) enum Stage {
     /// The app cannot work in this folder, and says why.
     Blocked {
         title: &'static str,
@@ -23,13 +42,15 @@ enum Stage {
     Ready(Box<Session>),
 }
 
-struct Session {
-    dir: PathBuf,
-    store: Store,
+pub(crate) struct Session {
+    pub(crate) dir: PathBuf,
+    pub(crate) store: Store,
     rows: Vec<EntryRow>,
     summary: Summary,
     counts: Counts,
-    has_sample: bool,
+    pub(crate) has_sample: bool,
+    imports: Vec<ImportRow>,
+    people: Vec<PersonRow>,
     in_onedrive: bool,
     /// Held open so a second copy of the app cannot use the same folder.
     _claim: File,
@@ -44,6 +65,8 @@ impl Session {
             summary: Summary::default(),
             counts: Counts::default(),
             has_sample: false,
+            imports: Vec::new(),
+            people: Vec::new(),
             in_onedrive: folder::is_in_onedrive(dir),
             _claim: claim,
         };
@@ -51,21 +74,26 @@ impl Session {
         Ok(s)
     }
 
-    fn reload(&mut self) -> Result<(), StorageError> {
+    pub(crate) fn reload(&mut self) -> Result<(), StorageError> {
         self.rows = self.store.entries()?;
         self.summary = Summary::of(self.rows.iter().map(|r| r.amount));
         self.counts = self.store.counts()?;
-        self.has_sample = !self.store.batches(BatchKind::Sample)?.is_empty();
+        self.imports = self.store.imports()?;
+        self.people = self.store.people()?;
+        self.has_sample = self.imports.iter().any(|i| i.kind == BatchKind::Sample);
         Ok(())
     }
 }
 
 pub struct Dashboard {
     // Declared first so a running job stops before the database closes.
-    job: Option<Job>,
-    stage: Stage,
-    page: Page,
-    problem: Option<String>,
+    pub(crate) job: Option<Job<Done>>,
+    pub(crate) stage: Stage,
+    pub(crate) page: Page,
+    pub(crate) problem: Option<String>,
+    pub(crate) wizard: Option<Box<Wizard>>,
+    imports: ImportsPage,
+    people: PeoplePage,
     /// A theme choice not saved yet, because a job is using the database.
     unsaved_theme: Option<Theme>,
     sample_plan: Plan,
@@ -80,6 +108,9 @@ impl Dashboard {
             stage: Stage::Blocked { title: "", text: String::new() },
             page: Page::Home,
             problem: None,
+            wizard: None,
+            imports: ImportsPage::default(),
+            people: PeoplePage::default(),
             unsaved_theme: None,
             sample_plan: Plan::FULL,
             table: TableScroll::default(),
@@ -112,6 +143,7 @@ impl Dashboard {
     pub fn show(&mut self, ui: &mut Ui) {
         self.finish_job();
         self.save_theme();
+        self.take_dropped(ui.ctx());
         match &self.stage {
             Stage::Ready(_) => self.show_ready(ui),
             Stage::Blocked { title, text } => {
@@ -158,7 +190,12 @@ impl Dashboard {
             ui.add_space(12.0);
             ui.label(RichText::new("Overs and Shorts").strong().size(17.0));
             ui.add_space(12.0);
-            for (page, name) in [(Page::Home, "Home"), (Page::Table, "Data table")] {
+            for (page, name) in [
+                (Page::Home, "Home"),
+                (Page::Table, "Data table"),
+                (Page::Imports, "Imports"),
+                (Page::People, "People"),
+            ] {
                 ui.selectable_value(&mut self.page, page, name);
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -174,14 +211,30 @@ impl Dashboard {
             });
         });
         self.show_messages(ui);
+        let busy = self.job.is_some();
+        let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             let Stage::Ready(s) = &self.stage else { return };
-            if s.rows.is_empty() {
-                self.show_empty(ui);
-            } else if self.page == Page::Home {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.show_home(ui));
-            } else {
-                show_table(ui, &s.rows, &mut self.table);
+            match self.page {
+                Page::Imports => {
+                    if let Some(w) = &mut self.wizard {
+                        if let Some(action) = w.show(ui, busy) {
+                            self.run_wizard(action, &ctx);
+                        }
+                    } else if let Some(action) = self.imports.show(ui, &s.imports, busy) {
+                        self.run_imports(&action, &ctx);
+                    }
+                }
+                _ if s.rows.is_empty() => self.show_empty(ui),
+                Page::Home => {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.show_home(ui));
+                }
+                Page::Table => show_table(ui, &s.rows, &mut self.table),
+                Page::People => {
+                    if let Some(action) = self.people.show(ui, &s.people, busy) {
+                        self.run_people(&action);
+                    }
+                }
             }
         });
     }
@@ -223,11 +276,16 @@ impl Dashboard {
             ui.heading("Nothing here yet");
             ui.add_space(8.0);
             ui.label(
-                "This version sets the foundation. Importing your own spreadsheets arrives in version 1.1. \
-                 To look around now, load made-up sample data. You can remove it at any time.",
+                "Import your cash over and short spreadsheets, or drop them on this window. \
+                 To look around first, load made-up sample data. You can remove it at any time.",
             );
             ui.add_space(16.0);
-            if ui.add_enabled(self.job.is_none(), egui::Button::new("Load sample data")).clicked() {
+            let free = self.job.is_none();
+            if ui.add_enabled(free, egui::Button::new("Import spreadsheets…")).clicked() {
+                self.choose_files(ui.ctx());
+            }
+            ui.add_space(4.0);
+            if ui.add_enabled(free, egui::Button::new("Load sample data")).clicked() {
                 self.load_sample(ui.ctx());
             }
         });
@@ -304,13 +362,13 @@ impl Dashboard {
         self.problem = None;
         self.job = Some(Job::start("Making sample data", true, ctx, move |p| {
             let data = match generate(plan, |f| p.report(f * 0.5)) {
-                Err(SyntheticError::Cancelled) => return Ok(false),
+                Err(SyntheticError::Cancelled) => return Ok(Done::Cancelled(NOT_LOADED)),
                 other => other.map_err(|e| e.to_string())?,
             };
             let mut store = Store::open(&path, None).map_err(|e| e.to_string())?;
             match store.add(Import::new(BatchKind::Sample, &data), |f| p.report(0.5 + f * 0.5)) {
-                Ok(_) => Ok(true),
-                Err(StorageError::Cancelled) => Ok(false),
+                Ok(_) => Ok(Done::Changed),
+                Err(StorageError::Cancelled) => Ok(Done::Cancelled(NOT_LOADED)),
                 Err(e) => Err(e.to_string()),
             }
         }));
@@ -321,14 +379,8 @@ impl Dashboard {
         let path = s.dir.join(FILE_NAME);
         self.problem = None;
         self.job = Some(Job::start("Removing sample data", false, ctx, move |_| {
-            let remove = || -> Result<(), StorageError> {
-                let mut store = Store::open(&path, None)?;
-                for batch in store.batches(BatchKind::Sample)? {
-                    store.roll_back(batch)?;
-                }
-                Ok(())
-            };
-            remove().map(|()| true).map_err(|e| e.to_string())
+            Store::open(&path, None).and_then(|mut store| remove_sample(&mut store)).map_err(|e| e.to_string())?;
+            Ok(Done::Changed)
         }));
     }
 
@@ -336,11 +388,20 @@ impl Dashboard {
         let Some(outcome) = self.job.as_mut().and_then(Job::finished) else { return };
         self.job = None;
         self.table = TableScroll::default();
-        self.problem = match outcome {
-            Outcome::Ok(true) => None,
-            Outcome::Ok(false) => Some("Cancelled. Nothing was loaded.".to_owned()),
-            Outcome::Err(e) => Some(e),
-        };
+        self.problem = None;
+        match outcome {
+            Err(e) => self.problem = Some(e),
+            Ok(Done::Cancelled(text)) => self.problem = Some(text.to_owned()),
+            // These leave the database as it was.
+            Ok(Done::Read(files)) => return self.open_wizard(*files),
+            Ok(Done::Checked(c)) => return self.checked(c),
+            Ok(Done::Compared(c)) => return self.compared(c),
+            Ok(Done::Changed) => {}
+            Ok(Done::Imported) => {
+                self.wizard = None;
+                self.problem = Some("Imported. You can undo it here at any time.".to_owned());
+            }
+        }
         if let Stage::Ready(s) = &mut self.stage
             && let Err(e) = s.reload()
         {
@@ -397,39 +458,6 @@ fn open_folder(dir: &Path) -> Stage {
             ),
         },
     }
-}
-
-fn set_look(ctx: &egui::Context) {
-    ctx.all_styles_mut(|s| {
-        for (style, size) in [
-            (egui::TextStyle::Body, 15.0),
-            (egui::TextStyle::Button, 15.0),
-            (egui::TextStyle::Heading, 24.0),
-            (egui::TextStyle::Small, 12.0),
-        ] {
-            s.text_styles.insert(style, egui::FontId::proportional(size));
-        }
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.scroll = egui::style::ScrollStyle::solid();
-        s.spacing.button_padding = egui::vec2(10.0, 5.0);
-        s.visuals.override_text_color =
-            Some(if s.visuals.dark_mode { Color32::from_gray(230) } else { Color32::BLACK });
-    });
-}
-
-/// Overs in the normal text color, shorts in red.
-fn amount_color(ui: &Ui, amount: Cents) -> Color32 {
-    match (amount.is_short(), ui.visuals().dark_mode) {
-        (false, _) => ui.visuals().text_color(),
-        (true, true) => Color32::from_rgb(255, 138, 128),
-        (true, false) => Color32::from_rgb(179, 38, 30),
-    }
-}
-
-fn count(n: u64) -> String {
-    // Money already has thousands separators, so borrow them.
-    let text = Cents(n as i64 * 100).to_string();
-    text.trim_end_matches(".00").to_owned()
 }
 
 const CARD_WIDTH: f32 = 180.0;

@@ -5,21 +5,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
 
-/// `Ok(false)` means the user cancelled and nothing was changed.
-pub type Outcome = Result<bool, String>;
-
 #[derive(Default)]
 struct Shared {
     percent: AtomicU32,
     cancel: AtomicBool,
 }
 
-pub struct Job {
+pub struct Job<T> {
     pub label: &'static str,
     /// False when the work is one step that cannot be measured or stopped.
     pub shows_progress: bool,
     shared: Arc<Shared>,
-    worker: Option<JoinHandle<Outcome>>,
+    worker: Option<JoinHandle<Result<T, String>>>,
 }
 
 pub struct Progress {
@@ -38,13 +35,13 @@ impl Progress {
     }
 }
 
-impl Job {
+impl<T: Send + 'static> Job<T> {
     pub fn start(
         label: &'static str,
         shows_progress: bool,
         ctx: &egui::Context,
-        work: impl FnOnce(&Progress) -> Outcome + Send + 'static,
-    ) -> Job {
+        work: impl FnOnce(&Progress) -> Result<T, String> + Send + 'static,
+    ) -> Job<T> {
         let shared = Arc::new(Shared::default());
         let progress = Progress { shared: shared.clone(), ctx: ctx.clone() };
         let worker = thread::spawn(move || {
@@ -74,7 +71,7 @@ impl Job {
     }
 
     /// The outcome, once the work has ended.
-    pub fn finished(&mut self) -> Option<Outcome> {
+    pub fn finished(&mut self) -> Option<Result<T, String>> {
         if !self.worker.as_ref()?.is_finished() {
             return None;
         }
@@ -84,9 +81,9 @@ impl Job {
 }
 
 /// Closing the window stops the work cleanly before the program ends.
-impl Drop for Job {
+impl<T> Drop for Job<T> {
     fn drop(&mut self) {
-        self.cancel();
+        self.shared.cancel.store(true, Relaxed);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

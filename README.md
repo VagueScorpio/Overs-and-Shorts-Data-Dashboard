@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.0 is the foundation. It opens, stores data and shows made-up sample data. **It cannot import your own spreadsheets yet.** That comes next, in version 1.1.
+Version 1.1 imports your own spreadsheets, checks them, and lets you undo any import. Filters and charts come next.
 
 | Version | Adds |
 |---|---|
@@ -24,6 +24,16 @@ Version 1.0 is the foundation. It opens, stores data and shows made-up sample da
 ## Using it
 
 Put the exe in a folder you can write to and open it. Everything it saves goes in a `data` folder beside it. To move to another PC, copy the exe and that folder together.
+
+### Importing
+
+1. Choose **Import spreadsheets…**, or drop files on the window.
+2. Show the app where things are by clicking on the preview. Save that as a profile and you only do it once.
+3. Read what the checks found, see what will change, then import.
+
+Your original files are never changed. Every import can be undone on the Imports page. Notes, comments and red numbers can be read only from xlsx and xlsm files.
+
+To try it with made-up workbooks, run `cargo run --release -p osd-engine --example write_samples -- <folder>`.
 
 If the folder is read-only, the app says so and asks for another one.
 
@@ -48,6 +58,7 @@ The first build takes several minutes because it compiles OpenSSL. Later builds 
 | Folder | Job |
 |---|---|
 | `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
+| `crates/import` | Reads spreadsheets, layout profiles and checks. |
 | `crates/storage` | The database, held in one file. |
 | `crates/app` | The window. It shows what the engine works out. |
 
