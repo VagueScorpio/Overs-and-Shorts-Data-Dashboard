@@ -7,7 +7,15 @@ use over_short_dashboard::{Dashboard, folder};
 const TITLE: &str = "Overs and Shorts Data Dashboard";
 
 fn main() {
+    // DirectX 12 only. Windows has a software version of it for a PC with no
+    // graphics card. Left alone, the app would also start the Vulkan and OpenGL
+    // drivers, which it does not need and which can crash.
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+    }
     let options = eframe::NativeOptions {
+        wgpu_options,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 760.0])
             .with_min_inner_size([800.0, 480.0])
@@ -37,7 +45,7 @@ struct Window {
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Windows ignores a title bar color set before the window is showing,
         // which left white text on a white bar in the dark theme. Set it again.
         if self.frames < 3 {
@@ -48,6 +56,7 @@ impl eframe::App for Window {
             ui.ctx().request_repaint();
         }
         self.dashboard.show(ui);
+        self.dashboard.open_dialog(frame, ui.ctx());
     }
 
     fn on_exit(&mut self) {

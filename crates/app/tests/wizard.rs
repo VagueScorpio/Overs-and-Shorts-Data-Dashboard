@@ -1,6 +1,8 @@
 //! Drives the import wizard and the Imports and People pages.
 //! Set OSD_SHOTS to a folder to save pictures of each screen.
 
+mod common;
+
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, PointerButton, Theme, vec2};
 use egui_kittest::Harness;
@@ -21,7 +23,7 @@ fn open(dir: &Path, theme: Theme, scale: f32) -> Window {
     let mut builder =
         Harness::builder().with_size(vec2(1200.0, 760.0) / scale).with_pixels_per_point(scale).with_theme(theme);
     if std::env::var_os("OSD_SHOTS").is_some() {
-        builder = builder.wgpu();
+        builder = builder.renderer(common::graphics());
     }
     let mut w = builder.build_ui_state(
         move |ui, state: &mut Option<Dashboard>| {
@@ -133,7 +135,7 @@ fn a_workbook_goes_in_changes_and_comes_out() {
     press(&mut w, "See what will change");
     shot(&mut w, "w3-new.png");
     press_button(&mut w, "Import");
-    assert!(sees(&w, "You can undo it here"));
+    assert!(sees(&w, "You can undo it on this page"));
     shot(&mut w, "w4-imports.png");
     let stored = |dir: &Path| Store::open(&dir.join(FILE_NAME), None).unwrap().entries().unwrap();
     let first = stored(dir.path());
@@ -219,6 +221,18 @@ fn profiles_are_saved_and_offered_again() {
     type_into(&mut w, "Name", 0, "My sheets");
     press(&mut w, "Save profile");
     assert!(sees(&w, "Saved the profile"));
+    // Share it, change it, and bring the shared copy back.
+    let shared = files.path().join("shared.json");
+    w.state_mut().as_mut().unwrap().export_profile(&shared);
+    type_into(&mut w, "Date column", 0, "C");
+    w.state_mut().as_mut().unwrap().open_profile(&shared);
+    w.run();
+    assert_eq!(value_of(&w, "Date column"), "A");
+    std::fs::write(&shared, "not a profile").unwrap();
+    w.state_mut().as_mut().unwrap().open_profile(&shared);
+    w.run();
+    assert!(sees(&w, "profile"));
+    assert_eq!(value_of(&w, "Date column"), "A", "a bad file changes nothing");
     press(&mut w, "Check the files");
     press(&mut w, "See what will change");
     press_button(&mut w, "Import");
@@ -319,6 +333,9 @@ fn problems_are_listed_and_sample_data_can_go() {
     type_into(&mut w, "Daily rows", 0, "6-35");
     shot(&mut w, "w10-layout-dark.png");
     press(&mut w, "Check the files");
+    assert!(sees(&w, "not in the daily rows, so they were not imported: 5."), "the cause comes first");
+    w.get_by_label_contains("Worth a look (").click();
+    w.run();
     assert!(sees(&w, "but the days add up to"));
     shot(&mut w, "w11-issues-dark.png");
     press(&mut w, "See what will change");
@@ -329,7 +346,7 @@ fn problems_are_listed_and_sample_data_can_go() {
     assert_eq!(store.imports().unwrap().len(), 1, "only the real import is left");
     w.get_by_label("Show the checks").click();
     w.run();
-    assert!(sees(&w, "but the days add up to"), "the checks are kept with the import");
+    assert!(sees(&w, "not in the daily rows"), "the checks are kept with the import");
     shot(&mut w, "w13-kept-checks.png");
 }
 
@@ -350,4 +367,40 @@ fn the_wizard_fits_at_every_size() {
         shot(&mut w, &format!("w14-small-{scale}.png"));
         press(&mut w, "Close");
     }
+}
+
+#[test]
+fn cancelling_or_dropping_midway_loses_nothing() {
+    let (dir, files) = (tempdir().unwrap(), tempdir().unwrap());
+    // Five years, so there is time to press Cancel.
+    let data = generate(Plan::FULL, |_| true).unwrap();
+    let paths: Vec<PathBuf> = data.files.iter().map(|f| files.path().join(&f.name)).collect();
+    for (path, file) in paths.iter().zip(&data.files) {
+        std::fs::write(path, &file.bytes).unwrap();
+    }
+    let mut w = open(dir.path(), Theme::Light, 1.0);
+    drop_files(&mut w, &paths);
+    for (i, site) in ["Alder Demo", "Bluff Demo", "Cove Demo", "Dell Demo"].into_iter().enumerate() {
+        type_into(&mut w, "means", i, site);
+    }
+    // Files dropped on an open import do not throw away the work in it.
+    drop_files(&mut w, &paths);
+    assert!(sees(&w, "Finish or close this import first"));
+    press(&mut w, "Check the files");
+    press(&mut w, "See what will change");
+    w.get_by_role_and_label(Role::Button, "Import").click();
+    let start = Instant::now();
+    while w.query_by_label("Cancel").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "Cancel never showed");
+        w.step();
+    }
+    w.get_by_label("Cancel").click();
+    wait(&mut w);
+    assert!(sees(&w, "Cancelled. Nothing was imported."));
+    let store = Store::open(&dir.path().join(FILE_NAME), None).unwrap();
+    assert!(store.imports().unwrap().is_empty() && store.entries().unwrap().is_empty());
+    // The wizard is still open, so it can go ahead after all.
+    press_button(&mut w, "Import");
+    assert_eq!(store.imports().unwrap().len(), 1);
+    assert_eq!(store.entries().unwrap().len(), data.entries.len());
 }

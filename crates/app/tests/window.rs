@@ -1,6 +1,8 @@
 //! Drives the real window code without a visible window.
 //! Set OSD_SHOTS to a folder to save pictures of each screen.
 
+mod common;
+
 use eframe::egui::{Key, Theme, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -21,7 +23,7 @@ fn open_with(dir: &Path, theme: Theme, scale: f32, plan: Plan) -> Window {
     let mut builder =
         Harness::builder().with_size(vec2(1200.0, 760.0) / scale).with_pixels_per_point(scale).with_theme(theme);
     if std::env::var_os("OSD_SHOTS").is_some() {
-        builder = builder.wgpu();
+        builder = builder.renderer(common::graphics());
     }
     builder.build_ui_state(
         move |ui, state: &mut Option<Dashboard>| {

@@ -16,6 +16,7 @@ chrono.workspace = true
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 egui_extras = "0.38.1"
 rfd = "0.18.0"
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }

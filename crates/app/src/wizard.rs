@@ -379,9 +379,15 @@ impl Wizard {
         let mut chosen = None;
         let title = ui.strong("Layout profile");
         ui.horizontal(|ui| {
-            let list = egui::ComboBox::from_id_salt("profile").selected_text("Choose a layout…").width(150.0).show_ui(
-                ui,
-                |ui| {
+            let list = egui::ComboBox::from_id_salt("profile")
+                .selected_text(if self.saved.iter().any(|(n, _)| n == self.profile.name.trim()) {
+                    self.profile.name.trim()
+                } else {
+                    "Choose a layout…"
+                })
+                .width(150.0)
+                .truncate()
+                .show_ui(ui, |ui| {
                     if ui.selectable_label(false, EXAMPLE).clicked() {
                         chosen = Some(Profile::example());
                     }
@@ -396,8 +402,7 @@ impl Wizard {
                             }
                         }
                     }
-                },
-            );
+                });
             list.response.labelled_by(title.id);
             if ui.button("Open…").on_hover_text("Use a profile someone shared with you.").clicked() {
                 action = Some(Action::OpenProfile);
@@ -916,11 +921,11 @@ pub fn show_issues(ui: &mut Ui, issues: &[osd_import::Issue], level: &mut Option
         (Level::Info, "For your information"),
     ];
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(level, None, format!("All ({})", issues.len()));
+        ui.selectable_value(level, None, format!("All ({})", count(issues.len() as u64)));
         for (l, name) in names {
             let n = issues.iter().filter(|i| i.level == l).count();
             if n > 0 {
-                ui.selectable_value(level, Some(l), format!("{name} ({n})"));
+                ui.selectable_value(level, Some(l), format!("{name} ({})", count(n as u64)));
             }
         }
     });

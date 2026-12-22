@@ -62,6 +62,7 @@ WHAT CHANGED
   - Every import can be undone from the new Imports page.
   - A new People page joins two spellings of one person, and separates them.
   - Letters outside Western European alphabets now show correctly.
+  - The app starts only the DirectX 12 graphics driver, not three kinds.
 
 WHY
   - The app is only useful with your own data in it, and only trustworthy if

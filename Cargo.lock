@@ -2394,6 +2394,7 @@ dependencies = [
  "osd-engine",
  "osd-import",
  "osd-storage",
+ "raw-window-handle",
  "rfd",
  "tempfile",
 ]

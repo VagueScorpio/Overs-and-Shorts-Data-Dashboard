@@ -8,8 +8,18 @@ use crate::wizard::{Action, Checked, Step, Wizard, questions};
 use eframe::egui;
 use osd_import::{Book, Profile, ReadError, issues_to_json, read};
 use osd_storage::{BatchKind, Changes, FILE_NAME, Import, StorageError, Store};
-use std::path::PathBuf;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// A file dialog the window should open next.
+#[derive(Clone, Copy)]
+pub(crate) enum Ask {
+    Folder,
+    Spreadsheets,
+    OpenProfile,
+    ExportProfile,
+}
 
 const ENDINGS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
 
@@ -83,13 +93,61 @@ impl Dashboard {
         }
     }
 
-    pub(crate) fn choose_files(&mut self, ctx: &egui::Context) {
-        let picked = rfd::FileDialog::new()
-            .set_title("Choose spreadsheets to import")
-            .add_filter("Spreadsheets", &ENDINGS)
-            .add_filter("All files", &["*"])
-            .pick_files();
-        self.import_files(picked.unwrap_or_default(), ctx);
+    /// Opens the file dialog that was asked for, if any. It belongs to the
+    /// given window, so it opens over it and cannot get lost behind it.
+    pub fn open_dialog(&mut self, window: &(impl HasWindowHandle + HasDisplayHandle), ctx: &egui::Context) {
+        let Some(ask) = self.ask.take() else { return };
+        let dialog = rfd::FileDialog::new().set_parent(window);
+        let profiles = |d: rfd::FileDialog| d.add_filter("Layout profile", &["json"]);
+        match ask {
+            Ask::Folder => {
+                let dialog = dialog.set_title("Choose where to keep the data").set_directory(folder::app_folder());
+                if let Some(dir) = dialog.pick_folder() {
+                    self.use_folder(dir, ctx);
+                }
+            }
+            Ask::Spreadsheets => {
+                let dialog = dialog
+                    .set_title("Choose spreadsheets to import")
+                    .add_filter("Spreadsheets", &ENDINGS)
+                    .add_filter("All files", &["*"]);
+                self.import_files(dialog.pick_files().unwrap_or_default(), ctx);
+            }
+            Ask::OpenProfile => {
+                if let Some(path) = profiles(dialog).pick_file() {
+                    self.open_profile(&path);
+                }
+            }
+            Ask::ExportProfile => {
+                let Some(w) = &self.wizard else { return };
+                let keep = |c: char| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' };
+                let safe: String = w.profile.name.trim().chars().map(keep).collect();
+                let name = if safe.is_empty() { "Layout profile" } else { &safe };
+                let dialog = dialog.set_file_name(format!("{name}.json")).set_directory(folder::app_folder());
+                if let Some(path) = profiles(dialog).save_file() {
+                    self.export_profile(&path);
+                }
+            }
+        }
+    }
+
+    pub fn open_profile(&mut self, path: &Path) {
+        let Some(w) = &mut self.wizard else { return };
+        let read = std::fs::read_to_string(path)
+            .map_err(|e| format!("The profile could not be opened. ({e})"))
+            .and_then(|json| Profile::from_json(&json));
+        match read {
+            Ok(p) => w.use_profile(p),
+            Err(e) => self.problem = Some(e),
+        }
+    }
+
+    pub fn export_profile(&mut self, path: &Path) {
+        let Some(w) = &self.wizard else { return };
+        self.problem = Some(match std::fs::write(path, w.profile.to_json()) {
+            Ok(()) => format!("Exported to {}.", path.display()),
+            Err(e) => format!("The profile was not exported. ({e})"),
+        });
     }
 
     pub(crate) fn open_wizard(&mut self, files: ReadFiles) {
@@ -121,7 +179,9 @@ impl Dashboard {
             Action::Check => self.check(ctx),
             Action::Compare => self.compare(ctx),
             Action::Import => self.import(ctx),
-            Action::SaveProfile | Action::DeleteProfile | Action::OpenProfile | Action::ExportProfile => {
+            Action::OpenProfile => self.ask = Some(Ask::OpenProfile),
+            Action::ExportProfile => self.ask = Some(Ask::ExportProfile),
+            Action::SaveProfile | Action::DeleteProfile => {
                 if let Err(e) = self.change_profile(&action) {
                     self.problem = Some(e);
                 }
@@ -138,29 +198,9 @@ impl Dashboard {
                 s.store.save_profile(&name, &w.profile.to_json()).map_err(text)?;
                 self.problem = Some(format!("Saved the profile \"{name}\"."));
             }
-            Action::DeleteProfile => {
+            _ => {
                 s.store.delete_profile(&name).map_err(text)?;
                 self.problem = Some(format!("Deleted the profile \"{name}\". The layout on screen is unchanged."));
-            }
-            Action::OpenProfile => {
-                let picked = rfd::FileDialog::new().add_filter("Layout profile", &["json"]).pick_file();
-                let Some(path) = picked else { return Ok(()) };
-                let json =
-                    std::fs::read_to_string(path).map_err(|e| format!("The profile could not be opened. ({e})"))?;
-                w.use_profile(Profile::from_json(&json)?);
-            }
-            _ => {
-                let safe: String =
-                    name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-                let picked = rfd::FileDialog::new()
-                    .add_filter("Layout profile", &["json"])
-                    .set_file_name(format!("{}.json", if safe.is_empty() { "Layout profile" } else { &safe }))
-                    .set_directory(folder::app_folder())
-                    .save_file();
-                let Some(path) = picked else { return Ok(()) };
-                std::fs::write(&path, w.profile.to_json())
-                    .map_err(|e| format!("The profile was not exported. ({e})"))?;
-                self.problem = Some(format!("Exported to {}.", path.display()));
             }
         }
         w.saved = s.store.profiles().map_err(text)?;
@@ -244,7 +284,7 @@ impl Dashboard {
     pub(crate) fn run_imports(&mut self, action: &ImportsAction, ctx: &egui::Context) {
         let Stage::Ready(s) = &self.stage else { return };
         match action {
-            ImportsAction::Choose => self.choose_files(ctx),
+            ImportsAction::Choose => self.ask = Some(Ask::Spreadsheets),
             ImportsAction::Undo(id) => {
                 let (db, id) = (s.dir.join(FILE_NAME), *id);
                 self.problem = None;

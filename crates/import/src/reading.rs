@@ -1,6 +1,7 @@
 //! Applies a profile to books. Every figure is taken as it stands or left out
 //! with a reason. Nothing is guessed and nothing is fixed quietly.
 
+use crate::Rows;
 use crate::book::{Book, Cell, Look, Tab, Value};
 use crate::period;
 use crate::profile::{MonthRule, Profile, SiteRule, col_name, match_site};
@@ -8,7 +9,7 @@ use chrono::{Datelike, NaiveDate};
 use osd_engine::model::cell_name;
 use osd_engine::{CellRef, Cents, Comment, CommentKind, Dataset, Entry, MoneyError, SiteDay, Summary, name_key};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +163,7 @@ impl Reader<'_> {
             money_cols.iter().any(|c| !matches!(money(tab.cell(row, *c)), Money::Blank | Money::Amount(Cents::ZERO, _)))
         };
         let days = self.days(book, tab, report, &has_figures)?;
+        self.outside_layout(book, tab, &money_cols, &days, &has_figures);
 
         for day in days.values() {
             self.out.data.covered.push((site.clone(), *day));
@@ -415,6 +417,58 @@ impl Reader<'_> {
             return Err("No usable dates were found on this tab.".to_owned());
         }
         Ok(days)
+    }
+
+    /// Figures the layout walks past would go missing without a word, so say so.
+    fn outside_layout(
+        &mut self,
+        book: &Book,
+        tab: &Tab,
+        money_cols: &[u16],
+        days: &BTreeMap<u32, NaiveDate>,
+        has_figures: &dyn Fn(u32) -> bool,
+    ) {
+        let p = self.profile;
+        let date_col = p.date_column.first().unwrap_or_default();
+        let is_day = |row: u32| match tab.cell(row, date_col).map(|c| &c.value) {
+            Some(Value::Day(_)) => true,
+            Some(Value::Text(t)) => period::parse_day(t).is_some(),
+            Some(Value::Number(n)) => p.month == MonthRule::Names && n.fract() == 0.0 && (1.0..=31.0).contains(n),
+            _ => false,
+        };
+        let named = |rows: &Rows, row| rows.0.contains(&row);
+        let missed: BTreeSet<u32> = (0..tab.rows)
+            .filter(|r| !named(&p.day_rows, *r) && !named(&p.name_rows, *r) && is_day(*r) && has_figures(*r))
+            .collect();
+        if !missed.is_empty() {
+            let text = format!(
+                "These rows have dates and figures, but are not in the daily rows, so they were not imported: {}.",
+                Rows(missed)
+            );
+            self.issue(Level::LeftOut, book, tab, "", text);
+        }
+        for col in (0..tab.cols).filter(|c| *c != date_col && !money_cols.contains(c)) {
+            let name: Vec<&str> = p
+                .name_rows
+                .0
+                .iter()
+                .filter_map(|r| match &tab.cell(*r, col)?.value {
+                    Value::Text(t) => Some(t.trim()),
+                    _ => None,
+                })
+                .filter(|t| !t.is_empty())
+                .collect();
+            let figures =
+                days.keys().any(|r| matches!(money(tab.cell(*r, col)), Money::Amount(a, _) if a != Cents::ZERO));
+            if !name.is_empty() && figures {
+                let text = format!(
+                    "Column {}, \"{}\", has figures but is not part of the layout. If it is an attendant, add it.",
+                    col_name(col),
+                    name.join(" ")
+                );
+                self.issue(Level::Check, book, tab, "", text);
+            }
+        }
     }
 
     /// Reads a money cell, and notes anything odd about how it looks.

@@ -452,3 +452,25 @@ fn a_far_away_cell_does_not_use_up_memory() {
     );
     assert!(b.tabs[0].cells.len() < 100);
 }
+
+#[test]
+fn figures_outside_the_layout_are_reported() {
+    let bytes = one("T", 2025, 1, |s| {
+        s.write(1, 1, 1.5).unwrap();
+        s.write(20, 1, -2.0).unwrap();
+        s.write(21, 2, 3.0).unwrap();
+        s.write(0, 3, "Cedar Mockridge").unwrap();
+        s.write(5, 3, 4.0).unwrap();
+        // No name above it, so it is not taken for a person.
+        s.write(5, 4, 4.0).unwrap();
+    });
+    let short = Profile { day_rows: Rows::parse("2-15").unwrap(), ..small() };
+    let r = go(bytes.clone(), &short);
+    assert_eq!(r.data.entries.len(), 1);
+    expect(&r, Level::LeftOut, &["not in the daily rows, so they were not imported: 21-22."]);
+    expect(&r, Level::Check, &["Column D, \"Cedar Mockridge\", has figures"]);
+    // With the layout put right, there is nothing to report.
+    let whole = Profile { attendant_columns: Cols::parse("B-D").unwrap(), ..small() };
+    let r = go(bytes, &whole);
+    assert_eq!((r.data.entries.len(), r.issues), (4, vec![]));
+}

@@ -1,5 +1,5 @@
 use crate::folder;
-use crate::importing::{ReadFiles, remove_sample};
+use crate::importing::{Ask, ReadFiles, remove_sample};
 use crate::job::Job;
 use crate::look::{amount_color, count, set_look};
 use crate::pages::{ImportsPage, PeoplePage};
@@ -91,6 +91,7 @@ pub struct Dashboard {
     pub(crate) stage: Stage,
     pub(crate) page: Page,
     pub(crate) problem: Option<String>,
+    pub(crate) ask: Option<Ask>,
     pub(crate) wizard: Option<Box<Wizard>>,
     imports: ImportsPage,
     people: PeoplePage,
@@ -108,6 +109,7 @@ impl Dashboard {
             stage: Stage::Blocked { title: "", text: String::new() },
             page: Page::Home,
             problem: None,
+            ask: None,
             wizard: None,
             imports: ImportsPage::default(),
             people: PeoplePage::default(),
@@ -129,7 +131,7 @@ impl Dashboard {
         self.job.is_some()
     }
 
-    fn use_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
+    pub(crate) fn use_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
         self.stage = open_folder(&dir);
         if let Stage::Ready(s) = &self.stage {
             match s.store.setting("theme") {
@@ -160,7 +162,6 @@ impl Dashboard {
     }
 
     fn show_blocked(&mut self, ui: &mut Ui, title: &str, text: &str) {
-        let mut chosen = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(48.0);
             ui.vertical_centered(|ui| {
@@ -170,19 +171,12 @@ impl Dashboard {
                 ui.label(text);
                 ui.add_space(16.0);
                 if ui.button("Choose a folder…").clicked() {
-                    chosen = rfd::FileDialog::new()
-                        .set_title("Choose where to keep the data")
-                        .set_directory(folder::app_folder())
-                        .pick_folder();
+                    self.ask = Some(Ask::Folder);
                 }
                 ui.add_space(12.0);
                 ui.weak("Avoid folders that copy themselves to the cloud, such as OneDrive.");
             });
         });
-        if let Some(dir) = chosen {
-            let ctx = ui.ctx().clone();
-            self.use_folder(dir, &ctx);
-        }
     }
 
     fn show_ready(&mut self, ui: &mut Ui) {
@@ -196,7 +190,9 @@ impl Dashboard {
                 (Page::Imports, "Imports"),
                 (Page::People, "People"),
             ] {
-                ui.selectable_value(&mut self.page, page, name);
+                if ui.selectable_value(&mut self.page, page, name).changed() {
+                    self.problem = None;
+                }
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.add_space(10.0);
@@ -282,7 +278,7 @@ impl Dashboard {
             ui.add_space(16.0);
             let free = self.job.is_none();
             if ui.add_enabled(free, egui::Button::new("Import spreadsheets…")).clicked() {
-                self.choose_files(ui.ctx());
+                self.ask = Some(Ask::Spreadsheets);
             }
             ui.add_space(4.0);
             if ui.add_enabled(free, egui::Button::new("Load sample data")).clicked() {
@@ -399,7 +395,7 @@ impl Dashboard {
             Ok(Done::Changed) => {}
             Ok(Done::Imported) => {
                 self.wizard = None;
-                self.problem = Some("Imported. You can undo it here at any time.".to_owned());
+                self.problem = Some("Imported. You can undo it on this page at any time.".to_owned());
             }
         }
         if let Stage::Ready(s) = &mut self.stage
