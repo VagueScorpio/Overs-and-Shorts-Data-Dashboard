@@ -12,6 +12,9 @@ try {
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
     $flags = '-Ctarget-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=app"
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+    # The same for OpenSSL's C code. The doubled backslash keeps the closing
+    # quote from being read as part of the path.
+    $env:CL = "/d1trimfile:`"$root\\`""
     cargo build --release --locked -p over-short-dashboard
     if ($LASTEXITCODE) { throw 'The build failed.' }
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$root\target\release\over-short-dashboard.exe"))
@@ -29,6 +32,6 @@ try {
     Get-FileHash $exe, "dist\$name.zip" | Format-Table Hash, @{ n = 'File'; e = { Split-Path $_.Path -Leaf } } -AutoSize
 }
 finally {
-    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    Remove-Item Env:CARGO_ENCODED_RUSTFLAGS, Env:CL -ErrorAction SilentlyContinue
     Pop-Location
 }
