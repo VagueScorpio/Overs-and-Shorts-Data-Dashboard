@@ -251,6 +251,10 @@ WHAT CHANGED
   - Documents: attach PDF, Word, spreadsheet, CSV, text and picture files, and
     link them to attendants, sites or dates. The text inside is searchable.
   - Figures read from a table can be taken back in one step.
+  - Copy and paste now work. They were switched off by mistake in every earlier
+    version.
+  - With an attendant filter on, Home no longer counts the whole site's days as
+    if they were that attendant's.
 
 WHY
   - A number says what happened. Notes, documents and counts help you judge

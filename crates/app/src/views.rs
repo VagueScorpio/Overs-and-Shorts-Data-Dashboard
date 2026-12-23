@@ -389,13 +389,16 @@ impl Views {
         list.extend(rate_cards(&self.sum));
         cards(ui, "home", list, "", &Filter::default(), &mut go);
         ui.add_space(20.0);
+        let some = |n: usize, what: &str| format!("{} {what}{}", count(n as u64), if n == 1 { "" } else { "s" });
+        let v = &self.view;
+        // Site days belong to the whole site, so they say nothing about one attendant.
+        let days = if v.by_person { String::new() } else { format!(" {},", some(v.receipts.len(), "site day")) };
         ui.label(format!(
-            "From {} attendant records, {} site days and {} comments, for {} attendants at {} sites.",
-            count(self.view.records.len() as u64),
-            count(self.view.receipts.len() as u64),
-            count(self.view.remarks.len() as u64),
-            count(self.people.len() as u64),
-            count(self.sites.len() as u64),
+            "From {},{days} and {}, for {} at {}.",
+            some(v.records.len(), "attendant record"),
+            some(v.remarks.len(), "comment"),
+            some(self.people.len(), "attendant"),
+            some(self.sites.len(), "site"),
         ));
         if !self.view.notes.is_empty() {
             ui.label(format!("Notes you added about them: {}.", count(self.view.notes.len() as u64)));

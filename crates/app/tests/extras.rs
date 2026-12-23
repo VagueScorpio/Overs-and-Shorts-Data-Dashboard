@@ -271,6 +271,8 @@ fn own_fields_filter_group_and_go() {
     shot(&mut w, "79-field-filter.png");
     close_menu(&mut w);
     assert!(sees(&w, "Usual shift: Nights ▼"));
+    open_page(&mut w, "Home");
+    assert!(sees(&w, "for 1 attendant at 1 site.") && !sees(&w, "site day"));
     open_page(&mut w, "Data table");
     assert!(sees(&w, &format!("{n} records.")));
 
