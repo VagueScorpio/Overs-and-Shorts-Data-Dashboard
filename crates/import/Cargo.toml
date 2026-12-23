@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 osd-engine.workspace = true
 calamine.workspace = true
+pdf-extract.workspace = true
 chrono.workspace = true
 encoding_rs.workspace = true
 quick-xml.workspace = true

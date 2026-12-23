@@ -1,7 +1,7 @@
 //! Pivots: one measure, split by whatever the user picks for rows and columns.
 
 use crate::books::{Books, Period, View};
-use crate::{Cents, Filter, Kind, Part, Rule, Scope, Summary, Val, share};
+use crate::{Cents, Filter, Kind, Part, Rule, Scope, Summary, Val, Volume, share};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +26,7 @@ pub enum Field {
 }
 
 /// One value of a field. They sort in the order to show them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
     Site(String),
     /// The name in lower case, to sort by, and [`crate::Record::person`].
@@ -116,6 +116,10 @@ pub enum Measure {
     LargestShort,
     ShareOfErrors,
     ShareOfGross,
+    /// Errors per 100 transactions.
+    PerHundred,
+    /// Gross as a share of dollar volume.
+    ShareOfVolume,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +128,8 @@ pub enum Value {
     /// `None` when there is nothing to average or pick from.
     Money(Option<Cents>),
     Share(Option<f64>),
+    /// So many per hundred.
+    Rate(Option<f64>),
 }
 
 impl Measure {
@@ -144,6 +150,8 @@ impl Measure {
             Measure::LargestShort => Value::Money(s.largest_short),
             Measure::ShareOfErrors => Value::Share(share(Cents(s.errors() as i64), Cents(whole.errors() as i64))),
             Measure::ShareOfGross => Value::Share(share(s.gross(), whole.gross())),
+            Measure::PerHundred => Value::Rate(s.rates.per_hundred()),
+            Measure::ShareOfVolume => Value::Share(s.rates.dollar_share()),
         }
     }
 
@@ -152,12 +160,21 @@ impl Measure {
         match self {
             Measure::OverDays | Measure::Overs | Measure::AverageOver | Measure::LargestOver => s.over_days,
             Measure::ShortDays | Measure::Shorts | Measure::AverageShort | Measure::LargestShort => s.short_days,
+            Measure::PerHundred => s.rates.errors,
             _ => s.errors(),
         }
     }
 
-    pub fn is_average(self) -> bool {
-        matches!(self, Measure::AverageSize | Measure::AverageOver | Measure::AverageShort)
+    /// True for averages and rates, which say little when few errors are behind them.
+    pub fn needs_enough(self) -> bool {
+        matches!(
+            self,
+            Measure::AverageSize
+                | Measure::AverageOver
+                | Measure::AverageShort
+                | Measure::PerHundred
+                | Measure::ShareOfVolume
+        )
     }
 
     /// The records the number comes from.
@@ -177,28 +194,57 @@ impl Measure {
 }
 
 impl Books {
-    fn group_of(&self, record: usize, field: Field) -> Group {
+    /// What one answer to a field describes. `Record` splits single records.
+    pub(crate) fn scope_of(&self, field: Field) -> Option<Scope> {
+        match field {
+            Field::Site => Some(Scope::Site),
+            Field::Attendant => Some(Scope::Attendant),
+            Field::Kind => Some(Scope::Record),
+            Field::Custom(id) => self.extras.custom(id).map(|c| c.scope),
+            _ => Some(Scope::Day),
+        }
+    }
+
+    /// `None` when the field splits single records, or needs an attendant.
+    pub(crate) fn volume_group(&self, v: &Volume, field: Field) -> Option<Group> {
+        if self.scope_of(field) == Some(Scope::Record) {
+            return None;
+        }
+        match (field, v.person) {
+            (Field::Attendant, Some(p)) => Some(Group::Person(v.attendant.to_lowercase(), p)),
+            (Field::Attendant, None) => None,
+            _ => Some(self.place_group(&v.site, v.person, v.day, field)),
+        }
+    }
+
+    pub(crate) fn group_of(&self, record: usize, field: Field) -> Group {
         let r = &self.records[record];
+        match field {
+            Field::Attendant => Group::Person(r.attendant.to_lowercase(), r.person),
+            Field::Kind if r.amount.is_over() => Group::Over,
+            Field::Kind if r.amount.is_short() => Group::Short,
+            _ => self.place_group(&r.site, Some(r.person), r.day, field),
+        }
+    }
+
+    fn place_group(&self, site: &str, person: Option<i64>, day: NaiveDate, field: Field) -> Group {
         let span = |p: Period| {
-            let (from, to) = p.around(r.day);
+            let (from, to) = p.around(day);
             Group::Span(from, to)
         };
         match field {
-            Field::Site => Group::Site(r.site.clone()),
-            Field::Attendant => Group::Person(r.attendant.to_lowercase(), r.person),
+            Field::Site => Group::Site(site.to_owned()),
             Field::Year => span(Period::Year),
             Field::Month => span(Period::Month),
             Field::Week => span(Period::Week),
             Field::Day => span(Period::Day),
-            Field::MonthOfYear => Group::MonthOfYear(r.day.month()),
-            Field::Weekday => Group::Weekday(r.day.weekday().num_days_from_sunday() as usize),
-            Field::Third => Group::Third(((r.day.day() - 1) / 10).min(2) as usize),
-            Field::Kind if r.amount.is_over() => Group::Over,
-            Field::Kind if r.amount.is_short() => Group::Short,
-            Field::Kind => Group::Clean,
+            Field::MonthOfYear => Group::MonthOfYear(day.month()),
+            Field::Weekday => Group::Weekday(day.weekday().num_days_from_sunday() as usize),
+            Field::Third => Group::Third(((day.day() - 1) / 10).min(2) as usize),
+            Field::Kind | Field::Attendant => Group::Clean,
             Field::Custom(field) => {
                 let scope = self.extras.custom(field).map_or(Scope::Record, |c| c.scope);
-                let spot = scope.spot(Some(r.person), &r.site, Some(r.day));
+                let spot = scope.spot(person, site, Some(day));
                 let val = spot.and_then(|s| self.extras.answer(field, &s)).map(|a| a.val.clone());
                 Group::Custom { field, scope, blank: val.is_none(), val }
             }
@@ -220,13 +266,18 @@ impl Books {
     }
 
     pub fn pivot(&self, view: &View, rows: Field, cols: Option<Field>) -> Pivot {
-        let (rows, row_of) = self.lines(view, rows);
+        let row_field = rows;
+        let (mut rows, row_of) = self.lines(view, rows);
+        self.fill_rates(view, &[row_field], rows.iter_mut().map(|l| (vec![&l.group], &mut l.sum)));
         let mut out = Pivot { rows, whole: self.summary(view), ..Pivot::default() };
-        if let Some(cols) = cols {
-            let (cols, col_of) = self.lines(view, cols);
+        if let Some(col_field) = cols {
+            let (mut cols, col_of) = self.lines(view, col_field);
+            self.fill_rates(view, &[col_field], cols.iter_mut().map(|l| (vec![&l.group], &mut l.sum)));
             for ((i, row), col) in view.records.iter().zip(row_of).zip(col_of) {
                 out.cells.entry((row, col)).or_default().add(self.records[*i].amount);
             }
+            let cells = out.cells.iter_mut().map(|((r, c), sum)| (vec![&out.rows[*r].group, &cols[*c].group], sum));
+            self.fill_rates(view, &[row_field, col_field], cells);
             out.cols = cols;
         }
         out

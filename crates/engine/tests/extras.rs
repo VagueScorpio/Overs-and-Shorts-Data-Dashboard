@@ -2,8 +2,8 @@
 
 use chrono::NaiveDate;
 use osd_engine::{
-    About, Answer, Books, Cents, Custom, Extras, Field, FieldKind, Figure, Filter, Kind, Note, Origin, Record, Rule,
-    Scope, Val, Volume, When,
+    About, Answer, Books, Cents, Custom, Extras, Field, FieldKind, Figure, Filter, Note, Origin, Record, Rule, Scope,
+    Val, Volume, When,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -16,7 +16,7 @@ fn volume(site: &str, person: Option<i64>, day: u32, n: Option<i64>, cents: Opti
     Volume {
         site: site.into(),
         person,
-        attendant: String::new(),
+        attendant: person.map(|p| format!("P{p}")).unwrap_or_default(),
         day: d(day),
         transactions: n.map(figure),
         dollars: cents.map(figure),
@@ -118,7 +118,7 @@ fn asks(field: i64, rule: Rule) -> Filter {
 #[test]
 fn rates_use_only_days_that_have_counts() {
     let b = books();
-    let all = b.rate(&b.view(&[&Filter::default()]));
+    let all = b.summary(&b.view(&[&Filter::default()])).rates;
     assert_eq!((all.transactions, all.errors), (540, 3));
     assert!((all.per_hundred().unwrap() - 0.5556).abs() < 0.0001);
     // Dollars: 900.00 on the 1st with 7.00 in errors, 500.00 on the 2nd with 3.00.
@@ -126,17 +126,17 @@ fn rates_use_only_days_that_have_counts() {
     assert!((all.dollar_share().unwrap() - 10.0 / 1400.0).abs() < 1e-9);
 
     // Ann alone: 100 + 150 of her own, and her 2 errors on those days.
-    let ann = b.rate(&b.view(&[&Filter::person(1)]));
+    let ann = b.summary(&b.view(&[&Filter::person(1)])).rates;
     assert_eq!((ann.transactions, ann.errors, ann.dollars, ann.gross), (250, 2, Cents(50_000), Cents(300)));
     // Shorts only, against the same counts.
-    let shorts = b.rate(&b.view(&[&Filter::person(1), &Filter::kind(Kind::Shorts)]));
+    let shorts = b.summary(&b.view(&[&Filter::person(1), &Filter::kind(osd_engine::Kind::Shorts)])).rates;
     assert_eq!((shorts.transactions, shorts.errors), (250, 1));
 
     let v = b.view(&[&Filter::default()]);
-    let each = b.rates(&v, true, |v| v.person);
+    let each = b.rates(&v, true, |v| v.person, |r| Some(r.person));
     assert_eq!(each.len(), 2);
     assert_eq!((each[&Some(2)].transactions, each[&Some(2)].errors), (90, 0));
-    let oak = b.rate(&b.view(&[&Filter::site("Oak")]));
+    let oak = b.summary(&b.view(&[&Filter::site("Oak")])).rates;
     assert_eq!((oak.per_hundred(), oak.dollar_share()), (None, None), "never estimated");
 }
 
@@ -149,8 +149,8 @@ fn notes_follow_the_filter() {
     assert_eq!(notes(&b, &Filter::days(d(2), d(3))), [2, 3, 4]);
     let april = NaiveDate::from_ymd_opt(2024, 4, 1).unwrap();
     assert_eq!(notes(&b, &Filter { from: Some(april), ..Filter::default() }), [2, 4]);
-    assert_eq!(notes(&b, &Filter::kind(Kind::Overs)), [1], "only notes on the records that are left");
-    assert_eq!(notes(&b, &Filter::kind(Kind::Shorts)), Vec::<i64>::new());
+    assert_eq!(notes(&b, &Filter::kind(osd_engine::Kind::Overs)), [1], "only notes on the records that are left");
+    assert_eq!(notes(&b, &Filter::kind(osd_engine::Kind::Shorts)), Vec::<i64>::new());
     assert_eq!(b.records[0].note, "note 1");
     assert_eq!(ids(&b, &Filter { commented: Some(true), ..Filter::default() }), [1]);
 }
@@ -162,7 +162,7 @@ fn own_fields_filter_records() {
     let days = asks(1, among(Scope::Attendant, Val::Text("Days".into())));
     assert_eq!(ids(&b, &days), [1, 3, 5]);
     assert!(days.splits_days() && !days.hides_days());
-    assert_eq!(b.rate(&b.view(&[&days])).transactions, 250, "measured against their own counts");
+    assert_eq!(b.summary(&b.view(&[&days])).rates.transactions, 250, "measured against their own counts");
     let unset = asks(1, Rule { blank: true, ..Rule::new(Scope::Attendant) });
     assert_eq!(ids(&b, &unset), [2, 4], "nothing filled in");
     let sale = asks(2, among(Scope::Day, Val::Yes(true)));
@@ -194,6 +194,21 @@ fn own_fields_group_a_pivot() {
         }
         assert_eq!(total, b.records.len());
     }
+    // Whatever is picked, a cell's rates are those of the records it opens.
+    use Field::*;
+    let fields = [Site, Attendant, Month, Day, Weekday, Kind, Custom(1), Custom(2), Custom(3), Custom(4)];
+    for (r, c) in fields.iter().flat_map(|r| fields.iter().map(move |c| (*r, *c))) {
+        let p = b.pivot(&v, r, Some(c));
+        for (i, row) in p.rows.iter().enumerate() {
+            assert_eq!(b.summary(&b.view(&[&row.group.filter()])), row.sum, "{r:?}");
+            for (j, col) in p.cols.iter().enumerate() {
+                let seen = b.view(&[&row.group.filter(), &col.group.filter()]);
+                assert_eq!(b.summary(&seen), p.cell(i, j).copied().unwrap_or(b.summary(&seen)), "{r:?} by {c:?}");
+            }
+        }
+    }
+    let kinds = b.pivot(&v, Kind, None);
+    assert_eq!(kinds.rows[1].sum.rates.transactions, 540, "shorts are set against every transaction");
 }
 
 #[test]

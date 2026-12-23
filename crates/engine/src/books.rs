@@ -249,7 +249,9 @@ impl Books {
     }
 
     pub fn summary(&self, view: &View) -> Summary {
-        Summary::of(self.rows(view).map(|r| r.amount))
+        let mut sum = Summary::of(self.rows(view).map(|r| r.amount));
+        sum.rates = self.rates(view, view.by_person, |_| (), |_| ()).remove(&()).unwrap_or_default();
+        sum
     }
 
     /// Adds up records and receipts under a key, such as the site or month.
@@ -289,9 +291,13 @@ impl Books {
 
     /// Oldest first.
     pub fn periods(&self, view: &View, period: Period) -> Vec<PeriodLine> {
+        let rates = self.rates(view, view.by_person, |v| period.around(v.day), |r| period.around(r.day));
         self.group(view, |_, day| period.around(day))
             .into_iter()
-            .map(|((from, to), (sum, takings))| PeriodLine { from, to, sum, takings })
+            .map(|((from, to), (mut sum, takings))| {
+                sum.rates = rates.get(&(from, to)).copied().unwrap_or_default();
+                PeriodLine { from, to, sum, takings }
+            })
             .collect()
     }
 
@@ -300,13 +306,12 @@ impl Books {
         for r in self.rows(view) {
             people.entry(&r.site).or_default().insert(r.person);
         }
+        let rates = self.rates(view, view.by_person, |v| v.site.clone(), |r| r.site.clone());
         self.group(view, |site, _| site.to_owned())
             .into_iter()
-            .map(|(site, (sum, takings))| SiteLine {
-                people: people.get(site.as_str()).map_or(0, HashSet::len),
-                site,
-                sum,
-                takings,
+            .map(|(site, (mut sum, takings))| {
+                sum.rates = rates.get(&site).copied().unwrap_or_default();
+                SiteLine { people: people.get(site.as_str()).map_or(0, HashSet::len), site, sum, takings }
             })
             .collect()
     }
@@ -331,8 +336,10 @@ impl Books {
             }
             line.sum.add(r.amount);
         }
+        let rates = self.rates(view, true, |v| v.person, |r| Some(r.person));
         let mut lines: Vec<_> = lines.into_values().collect();
         for line in &mut lines {
+            line.sum.rates = rates.get(&Some(line.person)).copied().unwrap_or_default();
             for site in &line.sites {
                 line.everyone.merge(totals.get(site.as_str()).copied().unwrap_or_default());
             }

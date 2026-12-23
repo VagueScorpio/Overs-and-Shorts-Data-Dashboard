@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const MAX_FILE: usize = 200 << 20;
+pub(crate) const MAX_FILE: usize = 200 << 20;
 /// Far more than any real cash sheet. It stops a broken or hostile file from
 /// using up the PC's memory.
 const MAX_CELLS: usize = 3_000_000;

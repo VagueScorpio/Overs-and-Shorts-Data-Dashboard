@@ -13,7 +13,7 @@ use zip::result::ZipError;
 /// The most one part may unpack to. A tiny zip can claim to hold terabytes.
 const MAX_PART: u64 = 512 << 20;
 
-fn damaged(e: impl std::fmt::Display) -> ReadError {
+pub(crate) fn damaged(e: impl std::fmt::Display) -> ReadError {
     ReadError::Damaged(e.to_string())
 }
 
@@ -27,6 +27,25 @@ pub fn zip_names(bytes: &[u8]) -> Result<Vec<String>, ReadError> {
         names.push(file.name().map_err(damaged)?.into_owned());
     }
     if size > 2 * MAX_PART { Err(ReadError::TooLarge) } else { Ok(names) }
+}
+
+/// One XML file inside a zip, as text.
+pub fn zip_part(bytes: &[u8], path: &str) -> Result<Option<String>, ReadError> {
+    part(&mut ZipArchive::new(Cursor::new(bytes)).map_err(damaged)?, path)
+}
+
+fn part(zip: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<Option<String>, ReadError> {
+    let file = match zip.by_name(path) {
+        Err(ZipError::FileNotFound) => return Ok(None),
+        other => other.map_err(damaged)?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_PART + 1).read_to_end(&mut bytes).map_err(damaged)?;
+    if bytes.len() as u64 > MAX_PART {
+        return Err(ReadError::TooLarge);
+    }
+    let (text, _, bad) = encoding_rs::UTF_8.decode(&bytes);
+    if bad { Err(ReadError::Damaged(format!("{path} is not readable text"))) } else { Ok(Some(text.into_owned())) }
 }
 
 pub struct Marks<'a> {
@@ -156,17 +175,7 @@ impl<'a> Marks<'a> {
     }
 
     fn part(&mut self, path: &str) -> Result<Option<String>, ReadError> {
-        let file = match self.zip.by_name(path) {
-            Err(ZipError::FileNotFound) => return Ok(None),
-            other => other.map_err(damaged)?,
-        };
-        let mut bytes = Vec::new();
-        file.take(MAX_PART + 1).read_to_end(&mut bytes).map_err(damaged)?;
-        if bytes.len() as u64 > MAX_PART {
-            return Err(ReadError::TooLarge);
-        }
-        let (text, _, bad) = encoding_rs::UTF_8.decode(&bytes);
-        if bad { Err(ReadError::Damaged(format!("{path} is not readable text"))) } else { Ok(Some(text.into_owned())) }
+        part(&mut self.zip, path)
     }
 
     /// What one part of the file points to.

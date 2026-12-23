@@ -1,6 +1,6 @@
 //! Measures. One error = one attendant, one day, nonzero amount.
 
-use crate::Cents;
+use crate::{Cents, Rates};
 use chrono::{Days, NaiveDate};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,6 +13,8 @@ pub struct Summary {
     /// The biggest single over and short, once there is one.
     pub largest_over: Option<Cents>,
     pub largest_short: Option<Cents>,
+    /// Zero unless transactions or dollar volume are known.
+    pub rates: Rates,
 }
 
 impl Summary {
@@ -41,6 +43,7 @@ impl Summary {
         self.shorts += o.shorts;
         self.largest_over = self.largest_over.max(o.largest_over);
         self.largest_short = [self.largest_short, o.largest_short].into_iter().flatten().min();
+        self.rates.add(o.rates);
     }
     pub fn errors(&self) -> u64 {
         self.over_days + self.short_days

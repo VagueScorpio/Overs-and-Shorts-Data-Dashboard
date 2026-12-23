@@ -1,9 +1,10 @@
 //! What the user adds to the records: notes, facts about attendants,
 //! transaction counts and fields of their own.
 
-use crate::{Books, Cents, Filter, View, share};
+use crate::{Books, Cents, Field, Filter, Group, Record, Summary, View, share};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -323,7 +324,7 @@ pub struct GivenRow {
 
 /// Errors against how much was handled. Each part counts only the days whose
 /// volume is known, because the rest have nothing to be measured against.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rates {
     pub transactions: i64,
     /// Errors on the days that have a transaction count.
@@ -334,6 +335,12 @@ pub struct Rates {
 }
 
 impl Rates {
+    pub(crate) fn add(&mut self, o: Rates) {
+        self.transactions += o.transactions;
+        self.errors += o.errors;
+        self.dollars += o.dollars;
+        self.gross += o.gross;
+    }
     pub fn per_hundred(&self) -> Option<f64> {
         (self.transactions > 0).then(|| self.errors as f64 * 100.0 / self.transactions as f64)
     }
@@ -371,49 +378,107 @@ impl Books {
         }
     }
 
-    /// Rates for whatever `key` splits by. `by_person` sets each attendant's
-    /// errors against their own counts. Otherwise a site's own count is used,
-    /// and attendants' counts only fill the days that lack one.
-    pub fn rates<K: Ord>(&self, view: &View, by_person: bool, key: impl Fn(&Volume) -> K) -> BTreeMap<K, Rates> {
-        let mut own: HashMap<(i64, &str, NaiveDate), (u64, Cents)> = HashMap::new();
-        let mut all: HashMap<(&str, NaiveDate), (u64, Cents)> = HashMap::new();
-        for r in view.records.iter().map(|i| &self.records[*i]).filter(|r| r.amount != Cents::ZERO) {
-            for sum in [own.entry((r.person, &r.site, r.day)).or_default(), all.entry((&r.site, r.day)).or_default()] {
-                sum.0 += 1;
-                sum.1 += r.amount.abs();
+    /// Hands over each count that is used, and each error set against one.
+    /// `by_person` sets attendants' errors against their own counts. Otherwise a
+    /// site's own count is used, and attendants' counts fill the days without one.
+    fn each_rated(
+        &self,
+        view: &View,
+        by_person: bool,
+        mut count: impl FnMut(&Volume, Rates),
+        mut error: impl FnMut(usize, Rates),
+    ) {
+        if view.volumes.is_empty() {
+            return;
+        }
+        type Place<'a> = (&'a str, NaiveDate);
+        // Who has a count and who has dollars, on which days. `None` is the site.
+        let mut has: [HashMap<Place<'_>, BTreeSet<Option<i64>>>; 2] = Default::default();
+        let volumes =
+            || view.volumes.iter().map(|i| &self.extras.volumes[*i]).filter(|v| !by_person || v.person.is_some());
+        for v in volumes() {
+            for (has, figure) in has.iter_mut().zip([&v.transactions, &v.dollars]) {
+                if figure.is_some() {
+                    has.entry((&v.site, v.day)).or_default().insert(v.person);
+                }
             }
         }
-        let volumes = || view.volumes.iter().map(|i| &self.extras.volumes[*i]);
-        let whole = |has: fn(&Volume) -> bool| -> BTreeSet<(&str, NaiveDate)> {
-            volumes().filter(|v| v.person.is_none() && has(v)).map(|v| (v.site.as_str(), v.day)).collect()
-        };
-        let counted = whole(|v| v.transactions.is_some());
-        let paid = whole(|v| v.dollars.is_some());
-        let mut out: BTreeMap<K, Rates> = BTreeMap::new();
-        for v in volumes().filter(|v| !by_person || v.person.is_some()) {
-            let place = (v.site.as_str(), v.day);
-            let (errors, gross) = match v.person {
-                Some(p) => own.get(&(p, &v.site, v.day)),
-                None => all.get(&place),
+        for v in volumes() {
+            let mut r = Rates::default();
+            let used = |has: &HashMap<Place<'_>, BTreeSet<_>>| {
+                v.person.is_none() || !has.get(&(v.site.as_str(), v.day)).is_some_and(|who| who.contains(&None))
+            };
+            if let Some(n) = v.transactions.as_ref().filter(|_| used(&has[0])) {
+                r.transactions = n.amount;
             }
-            .copied()
-            .unwrap_or_default();
-            let used = |whole: &BTreeSet<_>| by_person || v.person.is_none() || !whole.contains(&place);
-            let r = out.entry(key(v)).or_default();
-            if let Some(n) = v.transactions.as_ref().filter(|_| used(&counted)) {
-                r.transactions += n.amount;
-                r.errors += errors;
+            if let Some(d) = v.dollars.as_ref().filter(|_| used(&has[1])) {
+                r.dollars = Cents(d.amount);
             }
-            if let Some(d) = v.dollars.as_ref().filter(|_| used(&paid)) {
-                r.dollars += Cents(d.amount);
-                r.gross += gross;
+            count(v, r);
+        }
+        for i in &view.records {
+            let rec = &self.records[*i];
+            if rec.amount == Cents::ZERO {
+                continue;
+            }
+            let known = |has: &HashMap<Place<'_>, BTreeSet<_>>| {
+                has.get(&(rec.site.as_str(), rec.day))
+                    .is_some_and(|who| who.contains(&None) || who.contains(&Some(rec.person)))
+            };
+            let (counted, paid) = (known(&has[0]), known(&has[1]));
+            if counted || paid {
+                let gross = if paid { rec.amount.abs() } else { Cents::ZERO };
+                error(*i, Rates { errors: counted.into(), gross, ..Rates::default() });
             }
         }
-        out
     }
 
-    pub fn rate(&self, view: &View) -> Rates {
-        self.rates(view, view.by_person, |_| ()).remove(&()).unwrap_or_default()
+    /// Rates split by a key that both counts and records have.
+    pub fn rates<K: Ord>(
+        &self,
+        view: &View,
+        by_person: bool,
+        of_volume: impl Fn(&Volume) -> K,
+        of_record: impl Fn(&Record) -> K,
+    ) -> BTreeMap<K, Rates> {
+        let out: RefCell<BTreeMap<K, Rates>> = RefCell::default();
+        self.each_rated(
+            view,
+            by_person,
+            |v, r| out.borrow_mut().entry(of_volume(v)).or_default().add(r),
+            |i, r| out.borrow_mut().entry(of_record(&self.records[i])).or_default().add(r),
+        );
+        out.into_inner()
+    }
+
+    /// Fills in the rates of pivot cells, each given with one group per field.
+    pub(crate) fn fill_rates<'a>(
+        &self,
+        view: &View,
+        fields: &[Field],
+        cells: impl Iterator<Item = (Vec<&'a Group>, &'a mut Summary)>,
+    ) {
+        if view.volumes.is_empty() {
+            return;
+        }
+        let personal = |f: &Field| self.scope_of(*f) == Some(Scope::Attendant);
+        let by_person = view.by_person || fields.iter().any(personal);
+        let mut counts: HashMap<Vec<Option<Group>>, Rates> = HashMap::new();
+        let mut errors: HashMap<Vec<Group>, Rates> = HashMap::new();
+        self.each_rated(
+            view,
+            by_person,
+            |v, r| counts.entry(fields.iter().map(|f| self.volume_group(v, *f)).collect()).or_default().add(r),
+            |i, r| errors.entry(fields.iter().map(|f| self.group_of(i, *f)).collect()).or_default().add(r),
+        );
+        for (groups, sum) in cells {
+            // A field about single records splits the errors, not the counts.
+            let split = |(g, f): (&&Group, &Field)| (self.scope_of(*f) != Some(Scope::Record)).then(|| (*g).clone());
+            let key: Vec<_> = groups.iter().zip(fields).map(split).collect();
+            sum.rates = counts.get(&key).copied().unwrap_or_default();
+            let own: Vec<Group> = groups.into_iter().cloned().collect();
+            sum.rates.add(errors.get(&own).copied().unwrap_or_default());
+        }
     }
 }
 
