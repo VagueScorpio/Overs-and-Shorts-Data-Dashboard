@@ -6,7 +6,9 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.3 adds charts, a calendar, patterns and side-by-side comparisons. Saved views and flags come next.
+Version 1.4 adds a pivot builder, saved views and flags. Notes, attendant info and documents come next.
+
+Upgrading from 1.3 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.4 has updated.
 
 | Version | Adds |
 |---|---|
@@ -41,7 +43,11 @@ The filter bar on top applies to every page except Imports and Names. Click an a
 - **Calendar** shows one square for each day.
 - **Patterns** shows weekdays and parts of the month.
 - **Distribution** shows how big the errors are.
-- **Compare** puts attendants, sites or periods side by side.
+- **Compare** puts attendants, sites, periods or saved views side by side.
+- **Pivot builder** lets you pick the rows, columns and measure, then see them as a table or charts.
+- **Flags** lists days, months and weekdays that are worth a look. A flag is not a conclusion, and you can change the rules.
+
+**Saved views**, above the list of pages, keeps what is on screen under a name you choose.
 
 Click any bar, square or box to open its records.
 

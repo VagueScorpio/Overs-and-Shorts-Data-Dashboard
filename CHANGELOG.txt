@@ -5,6 +5,7 @@ TABLE OF CONTENTS
   2. Version 1.1 - Importing spreadsheets (December 22, 2026)
   3. Version 1.2 - Filters and views (December 22, 2026)
   4. Version 1.3 - Charts, calendar, patterns and compare (December 22, 2026)
+  5. Version 1.4 - Pivot builder, saved views and flags (December 22, 2026)
 
 
 ================================================================
@@ -171,3 +172,53 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.3.md.
+
+
+================================================================
+5. VERSION 1.4 - PIVOT BUILDER, SAVED VIEWS AND FLAGS (December 22, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - Copy your "data" folder first. Version 1.4 updates the database the first
+    time it opens it, and version 1.3 cannot open it after that.
+
+WHAT CHANGED
+  - Pivot builder: pick the rows, the columns and what to measure, then see it
+    as a table, a shaded table, bars or lines. There are 10 ways to group and
+    14 measures. Click any number, bar or point for its records.
+  - Saved views: name what is on screen and open it again later. The menu is
+    above the list of pages.
+  - Compare can now put saved views side by side.
+  - Flags: a page that lists unusual days, unusual months and errors that
+    gather on one weekday. The newest five are on Home, and each attendant and
+    site has its own Flags tab.
+  - The flag rules can be changed or switched off, and are remembered.
+  - The list of pages scrolls when the window is too short for it.
+
+WHY
+  - Fixed pages answer the questions we thought of. The pivot builder answers
+    the ones we did not. It is a box of building blocks, not a finished model.
+  - Flags save reading every row. A flag works like a sticky note: it marks a
+    place to look, and it does not say what you will find.
+
+HOW
+  - The standard rules flag a day more than 2 standard deviations from the
+    attendant's average error, with at least 8 errors. They flag a month more
+    than 1.5 above the average month in errors or gross, with at least 4
+    months. They flag a weekday with 40% or more of the errors, with at least
+    5 errors.
+  - Attendants are measured against their own whole history. Filters choose
+    which flags show, and never change what a flag is measured against.
+  - A pivot cell with no records shows a dash, never a zero.
+  - A saved view keeps names, not row numbers, so it still works after files
+    are imported again. If its attendants or sites are gone, the app says so.
+    It never quietly shows everyone instead.
+
+LIMITS
+  - A pivot shows at most 24 charts at once. The table shows everything.
+  - The app does not know who worked which days, so a weekday flag may only
+    mean someone works that day a lot.
+  - Charts cannot be saved as pictures yet. Exports come in version 1.8.
+
+TESTING
+  - See docs/TEST-NOTES-v1.4.md.

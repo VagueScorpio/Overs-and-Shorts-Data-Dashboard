@@ -927,10 +927,13 @@ fn new_pages_fit_small_and_scaled_windows() {
         press(&mut w, "Shaded table");
         shot(&mut w, &format!("91-{name}-pivot.png"));
         // The Tab key reaches cells that are out of sight.
-        let mut last = w
-            .get_all_by_role(Role::Button)
-            .filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(": Errors ")));
-        last.next_back().unwrap().focus();
+        {
+            let cells: Vec<_> = w
+                .get_all_by_role(Role::Button)
+                .filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(": Errors ")))
+                .collect();
+            cells[cells.len() - 1].focus();
+        }
         w.run();
         press(&mut w, "Bars");
         shot(&mut w, &format!("91-{name}-pivot-bars.png"));
