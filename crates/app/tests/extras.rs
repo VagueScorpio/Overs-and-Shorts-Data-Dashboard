@@ -8,7 +8,7 @@ use eframe::egui::{Role, Theme};
 use egui_kittest::kittest::{NodeT, Queryable};
 use osd_engine::synthetic::Plan;
 use osd_engine::{About, Books, Extras, Field, FieldKind, Filter, Given, GivenRow, Rule, Scope, Status, Val, When};
-use osd_storage::{FILE_NAME, Store, Typed};
+use osd_storage::{FILE_NAME, Source, Store, Typed};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -164,8 +164,8 @@ fn with_counts(dir: &Path, b: &Books) -> i64 {
     let who = b.records[0].clone();
     for r in b.records.iter().filter(|r| r.person == who.person).take(60) {
         let on = About::record(r.person, &r.site, r.day);
-        s.type_in(&on, &Typed::Transactions(Some(100)), None, "").unwrap();
-        s.type_in(&on, &Typed::Dollars(Some(osd_engine::Cents(100_000))), None, "").unwrap();
+        s.type_in(&on, &Typed::Transactions(Some(100)), Source::default()).unwrap();
+        s.type_in(&on, &Typed::Dollars(Some(osd_engine::Cents(100_000))), Source::default()).unwrap();
     }
     who.person
 }
@@ -322,7 +322,7 @@ fn documents_are_attached_searched_and_linked() {
     assert!(sees(&w, "Attached 2 files.") && sees(&w, "tool.exe: Only PDF"));
     press(&mut w, "Dismiss");
     open_page(&mut w, "Documents");
-    assert!(sees(&w, "This is a picture"));
+    assert!(sees(&w, "Windows could not open this picture. It may be damaged."));
     type_into(&mut w, "Search names and text", "SERVICED");
     assert!(sees(&w, "memo.txt") && !sees(&w, "photo.png"));
     press(&mut w, "Show the text");
@@ -452,7 +452,7 @@ fn a_full_size_database_stays_quick() {
     let start = Instant::now();
     let plan = s.plan_load(&rows).unwrap();
     assert_eq!(plan.new, rows.len() * 2);
-    s.load(doc, &rows, false, |_| true).unwrap();
+    s.load(doc, &rows, false, &Default::default(), |_| true).unwrap();
     println!("checked and loaded {} figures in {:?}", rows.len() * 2, start.elapsed());
     s.add_note(&About::default(), "n").unwrap();
     drop(s);

@@ -11,6 +11,38 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// How far the text of a scanned page has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageState {
+    Waiting,
+    /// Read by the PC, and not looked at by the user yet.
+    Read,
+    Checked,
+}
+
+const PAGE_STATES: [(PageState, &str); 3] =
+    [(PageState::Waiting, "waiting"), (PageState::Read, "read"), (PageState::Checked, "checked")];
+
+/// One page of a scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageRow {
+    /// Counted from 1.
+    pub number: u32,
+    pub state: PageState,
+    /// How the picture was tidied.
+    pub recipe: String,
+    pub text: String,
+}
+
+/// Where a figure came from.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Source<'a> {
+    pub document: Option<i64>,
+    pub place: &'a str,
+    /// The part of a scanned page.
+    pub region: &'a str,
+}
+
 /// An attached file, without its contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentRow {
@@ -20,6 +52,8 @@ pub struct DocumentRow {
     /// In this PC's time.
     pub added: String,
     pub text: String,
+    /// Pages with no text of their own, in order.
+    pub pages: Vec<PageRow>,
     /// Why there is no text, or empty.
     pub problem: String,
     /// Each link with its own number.
@@ -247,7 +281,7 @@ impl Store {
         // Newest first, so the first figure seen for a day is the one that counts.
         let mut q = self.db.prepare(
             "SELECT s.name, a.person_id, coalesce(p.name, ''), v.day, v.kind, v.amount, d.id, d.name, v.place,
-                    v.loading_id IS NOT NULL
+                    v.region, v.loading_id IS NOT NULL
              FROM volume v JOIN site s ON s.id = v.site_id LEFT JOIN attendant a ON a.id = v.attendant_id
              LEFT JOIN attendant p ON p.id = a.person_id LEFT JOIN document d ON d.id = v.document_id
              ORDER BY v.id DESC",
@@ -310,7 +344,7 @@ impl Store {
         let mut out: HashMap<i64, HashMap<_, Answer>> = HashMap::new();
         let mut q = self.db.prepare(
             "SELECT v.field_id, a.person_id, coalesce(s.name, ''), v.day, v.value, d.id, d.name, v.place,
-                    v.loading_id IS NOT NULL
+                    v.region, v.loading_id IS NOT NULL
              FROM field_value v LEFT JOIN attendant a ON a.id = v.attendant_id LEFT JOIN site s ON s.id = v.site_id
              LEFT JOIN document d ON d.id = v.document_id ORDER BY v.id DESC",
         )?;
@@ -329,7 +363,7 @@ impl Store {
 
     /// Sets or clears one typed figure. Clearing it, a figure read from a
     /// document shows again if there is one.
-    pub fn type_in(&mut self, about: &About, what: &Typed, document: Option<i64>, at: &str) -> Result<()> {
+    pub fn type_in(&mut self, about: &About, what: &Typed, from: Source<'_>) -> Result<()> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let day = match about.when {
             When::Day(d) => Some(d),
@@ -353,9 +387,9 @@ impl Store {
                 )?;
                 if let Some(n) = amount {
                     tx.execute(
-                        "INSERT INTO volume (site_id, attendant_id, day, kind, amount, document_id, place)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                        params![site, who, day, kind, n, document, at.trim()],
+                        "INSERT INTO volume (site_id, attendant_id, day, kind, amount, document_id, place, region)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![site, who, day, kind, n, from.document, from.place.trim(), from.region],
                     )?;
                 }
             }
@@ -374,9 +408,9 @@ impl Store {
                 )?;
                 if let Some(v) = val {
                     tx.execute(
-                        "INSERT INTO field_value (field_id, site_id, attendant_id, day, value, document_id, place)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                        params![field, site, who, day, val_text(v), document, at.trim()],
+                        "INSERT INTO field_value (field_id, site_id, attendant_id, day, value, document_id, place, region)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![field, site, who, day, val_text(v), from.document, from.place.trim(), from.region],
                     )?;
                 }
             }
@@ -407,6 +441,14 @@ impl Store {
         while let Some(r) = rows.next()? {
             loads.entry(r.get(0)?).or_default().push((r.get(1)?, local(&r.get::<_, String>(2)?), r.get(3)?));
         }
+        let mut pages: HashMap<i64, Vec<PageRow>> = HashMap::new();
+        let mut q = self.db.prepare("SELECT document_id, number, state, recipe, body FROM page ORDER BY 1, 2")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let state = meaning(&PAGE_STATES, &r.get::<_, String>(2)?).unwrap_or(PageState::Waiting);
+            let page = PageRow { number: r.get(1)?, state, recipe: r.get(3)?, text: r.get(4)? };
+            pages.entry(r.get(0)?).or_default().push(page);
+        }
         let mut q = self.db.prepare(
             "SELECT d.id, d.name, length(d.content), d.added_at, d.body, d.problem,
                     (SELECT count(*) FROM volume WHERE document_id = d.id AND loading_id IS NULL)
@@ -422,6 +464,7 @@ impl Store {
                     size: r.get(2)?,
                     added: local(&r.get::<_, String>(3)?),
                     text: r.get(4)?,
+                    pages: pages.remove(&id).unwrap_or_default(),
                     problem: r.get(5)?,
                     links: links.remove(&id).unwrap_or_default(),
                     loads: loads.remove(&id).unwrap_or_default(),
@@ -455,6 +498,29 @@ impl Store {
             .query_row("SELECT content FROM document WHERE id = ?1", [id], |r| r.get(0))
             .optional()?
             .ok_or(StorageError::NoSuchDocument)
+    }
+
+    /// Lists pages that have no text. Ones already listed stay as they are.
+    pub fn add_pages(&mut self, document: i64, numbers: &[u32]) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for n in numbers {
+            tx.execute(
+                "INSERT OR IGNORE INTO page (document_id, number, state) VALUES (?1, ?2, 'waiting')",
+                params![document, n],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_page(&self, document: i64, page: &PageRow) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO page (document_id, number, state, recipe, body) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (document_id, number) DO UPDATE
+             SET state = excluded.state, recipe = excluded.recipe, body = excluded.body",
+            params![document, page.number, word(&PAGE_STATES, page.state), page.recipe, page.text],
+        )?;
+        Ok(())
     }
 
     /// Takes back every table read from it. Typed figures stay, without a source.
@@ -548,12 +614,13 @@ impl Store {
 
     /// Saves a table read from a document. All of it goes in, or none.
     /// `add_unknown` makes new sites and attendants, and otherwise their rows
-    /// are left out.
+    /// are left out. `regions` says which part of a scanned page each place is.
     pub fn load(
         &mut self,
         document: i64,
         rows: &[GivenRow],
         add_unknown: bool,
+        regions: &HashMap<String, String>,
         mut progress: impl FnMut(f32) -> bool,
     ) -> Result<()> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -584,6 +651,7 @@ impl Store {
             let who = row.attendant.as_deref().map(|a| ids.attendant(&tx, &row.site, a)).transpose()?;
             let day = row.day.map(|d| d.to_string());
             for (given, at) in &row.values {
+                let region = regions.get(at).map_or("", String::as_str);
                 let (kind, amount) = match given {
                     Given::Transactions(n) => ("transactions", *n),
                     Given::Dollars(c) => ("dollars", c.0),
@@ -597,8 +665,8 @@ impl Store {
                         };
                         tx.prepare_cached(
                             "INSERT INTO field_value
-                                 (field_id, site_id, attendant_id, day, value, loading_id, document_id, place)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                 (field_id, site_id, attendant_id, day, value, loading_id, document_id, place, region)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         )?
                         .execute(params![
                             id,
@@ -608,16 +676,17 @@ impl Store {
                             val_text(val),
                             loading,
                             document,
-                            at
+                            at,
+                            region
                         ])?;
                         continue;
                     }
                 };
                 tx.prepare_cached(
-                    "INSERT INTO volume (site_id, attendant_id, day, kind, amount, loading_id, document_id, place)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO volume (site_id, attendant_id, day, kind, amount, loading_id, document_id, place, region)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 )?
-                .execute(params![site, who, day, kind, amount, loading, document, at])?;
+                .execute(params![site, who, day, kind, amount, loading, document, at, region])?;
             }
         }
         if !progress(1.0) {
@@ -661,7 +730,8 @@ fn origin(r: &Row<'_>, at: usize) -> rusqlite::Result<Origin> {
     Ok(Origin {
         document: r.get::<_, Option<i64>>(at)?.zip(r.get(at + 1)?),
         place: r.get(at + 2)?,
-        loaded: r.get(at + 3)?,
+        region: r.get(at + 3)?,
+        loaded: r.get(at + 4)?,
     })
 }
 

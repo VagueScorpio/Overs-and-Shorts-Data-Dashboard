@@ -19,7 +19,9 @@ mod look;
 mod pages;
 mod pivot;
 mod saved;
+mod scans;
 mod views;
 mod wizard;
 
 pub use dashboard::Dashboard;
+pub use osd_scan as scan;

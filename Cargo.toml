@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/import", "crates/storage", "crates/app"]
+members = ["crates/engine", "crates/import", "crates/scan", "crates/storage", "crates/app"]
 
 [workspace.package]
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 osd-engine = { path = "crates/engine" }
 osd-import = { path = "crates/import" }
+osd-scan = { path = "crates/scan" }
 osd-storage = { path = "crates/storage" }
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl", "blob"] }
@@ -27,9 +28,14 @@ quick-xml = "0.42.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+windows = { version = "0.62.2", features = ["Data_Pdf", "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams"] }
 
 # Third-party code is optimised even in test builds, so tests stay quick.
 [profile.dev.package."*"]
+opt-level = 2
+
+# So is the picture work, which goes through every dot of a page.
+[profile.dev.package.osd-scan]
 opt-level = 2
 
 [profile.release]

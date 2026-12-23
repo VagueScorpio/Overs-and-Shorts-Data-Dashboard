@@ -16,7 +16,7 @@ mod imports;
 mod people;
 
 pub use compare::{Change, Changes};
-pub use extras::{DocumentRow, LoadPlan, Typed};
+pub use extras::{DocumentRow, LoadPlan, PageRow, PageState, Source, Typed};
 pub use imports::ImportRow;
 pub use people::PersonRow;
 
@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("version2.sql"),
     include_str!("version3.sql"),
     include_str!("version4.sql"),
+    include_str!("version5.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]

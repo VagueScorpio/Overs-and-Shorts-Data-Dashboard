@@ -14,6 +14,7 @@ use crate::log::{CountsPage, NotesPage, OF_VOLUME, PER_HUNDRED, notes_tab, rate_
 use crate::look::{amount_color, count, percent, scrolled};
 use crate::pivot::PivotPage;
 use crate::saved::{self, Drill, Saved, Shelf};
+use crate::scans::ScanAction;
 use chrono::NaiveDate;
 use eframe::egui::{self, RichText, Sense, Ui};
 use osd_engine::{
@@ -49,6 +50,9 @@ pub enum Go {
     OpenTable(i64),
     UndoLoad(i64),
     Loader(LoaderAction),
+    /// Read every page of these documents that has no text yet.
+    ReadPages(Vec<i64>),
+    Scan(ScanAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +186,7 @@ impl Views {
     /// Call when only what the user added changed. Tables stay where they are.
     pub fn edited(&mut self, books: &Books, saved: &[(String, String)], docs: Arc<Vec<DocumentRow>>, done: bool) {
         self.docs = docs;
+        self.documents.scans.keep_known(&self.docs);
         self.keep_known(books, saved);
         let gone = |f: &Filter| f.fields.keys().any(|id| self.choices.field(*id).is_none());
         if self.drill.as_ref().is_some_and(|d| d.filters.iter().any(gone)) {
@@ -675,14 +680,13 @@ impl Views {
             Tab::Notes => notes_tab(ui, &mut self.tab_notes, a, &p.view),
             Tab::Documents => scrolled(ui, "Documents tab", |ui| linked(ui, a, &p.subject.about())),
             Tab::Info => scrolled(ui, "Info tab", |ui| {
-                let mut edits = Vec::new();
+                let mut go = None;
                 if let Subject::Person(id) = &p.subject {
-                    edits.extend(self.info.show(ui, a, *id));
+                    go = self.info.show(ui, a, *id).map(|e| Go::Edit(vec![e]));
                     ui.separator();
                 }
                 ui.strong("Own fields");
-                edits.extend(self.tab_figures.show(ui, a, &p.subject.about()));
-                (!edits.is_empty()).then_some(Go::Edit(edits))
+                self.tab_figures.show(ui, a, &p.subject.about()).or(go)
             }),
         }
     }

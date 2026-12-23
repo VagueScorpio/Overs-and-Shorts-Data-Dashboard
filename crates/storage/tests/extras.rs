@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 use osd_engine::synthetic::{Plan, generate};
 use osd_engine::{About, Cents, FieldKind, Filter, Given, GivenRow, Happening, Info, Record, Scope, Status, Val, When};
-use osd_storage::{BatchKind, FILE_NAME, Import, StorageError, Store, Typed};
+use osd_storage::{BatchKind, FILE_NAME, Import, PageRow, PageState, Source, StorageError, Store, Typed};
 use tempfile::{TempDir, tempdir};
 
 fn store(kind: BatchKind) -> (TempDir, Store, i64) {
@@ -55,9 +55,9 @@ fn add_everything(s: &mut Store, r: &Record) -> i64 {
     let on = About::record(r.person, &r.site, r.day);
     s.add_note(&on, "n").unwrap();
     s.set_info(r.person, &Info { status: Some(Status::Active), ..Info::default() }).unwrap();
-    s.type_in(&on, &Typed::Transactions(Some(120)), None, "").unwrap();
+    s.type_in(&on, &Typed::Transactions(Some(120)), Source::default()).unwrap();
     let f = s.add_field("Shift", FieldKind::Text, Scope::Attendant).unwrap();
-    s.type_in(&on, &Typed::Field(f, Some(Val::Text("Nights".into()))), None, "").unwrap();
+    s.type_in(&on, &Typed::Field(f, Some(Val::Text("Nights".into()))), Source::default()).unwrap();
     let (doc, _) = s.add_document("a.txt", b"hello", "hello", "").unwrap();
     s.link_document(doc, &on).unwrap();
     doc
@@ -127,8 +127,8 @@ fn tables_are_compared_loaded_and_undone() {
     let (_dir, mut s, _) = store(BatchKind::Import);
     let r = first(&s);
     let on = About::record(r.person, &r.site, r.day);
-    s.type_in(&on, &Typed::Transactions(Some(100)), None, "").unwrap();
-    s.type_in(&on, &Typed::Dollars(Some(Cents(5000))), None, "").unwrap();
+    s.type_in(&on, &Typed::Transactions(Some(100)), Source::default()).unwrap();
+    s.type_in(&on, &Typed::Dollars(Some(Cents(5000))), Source::default()).unwrap();
     let field = s.add_field("Lanes", FieldKind::Number, Scope::Record).unwrap();
     let (doc, new) = s.add_document("counts.csv", b"a,b", "a b", "").unwrap();
     assert!(new);
@@ -157,9 +157,9 @@ fn tables_are_compared_loaded_and_undone() {
     assert_eq!((plan.changed.len(), old.as_str(), new.as_str()), (1, "100", "130"));
     assert_eq!(plan.unknown.iter().next().unwrap().1.as_deref(), Some("Zed Stranger"));
 
-    assert!(matches!(s.load(doc, &rows, false, |_| false), Err(StorageError::Cancelled)));
+    assert!(matches!(s.load(doc, &rows, false, &Default::default(), |_| false), Err(StorageError::Cancelled)));
     assert!(s.documents().unwrap()[0].loads.is_empty(), "all or nothing");
-    s.load(doc, &rows, false, |_| true).unwrap();
+    s.load(doc, &rows, false, &Default::default(), |_| true).unwrap();
     let e = s.extras().unwrap();
     assert_eq!(e.volumes.len(), 1);
     let n = e.volumes[0].transactions.as_ref().unwrap();
@@ -177,7 +177,7 @@ fn tables_are_compared_loaded_and_undone() {
 
     // Now with the new name, which goes again with the document.
     let before = s.people().unwrap().len();
-    s.load(doc, &rows, true, |_| true).unwrap();
+    s.load(doc, &rows, true, &Default::default(), |_| true).unwrap();
     assert_eq!(s.people().unwrap().len(), before + 1);
     s.delete_document(doc).unwrap();
     assert_eq!(s.people().unwrap().len(), before);
@@ -191,7 +191,8 @@ fn typed_figures_replace_and_clear() {
     let (doc, _) = s.add_document("memo.pdf", b"%PDF", "", "").unwrap();
     let whole = About { person: None, ..About::record(0, &r.site, r.day) };
     for n in [50, 60] {
-        s.type_in(&whole, &Typed::Transactions(Some(n)), Some(doc), "page 2").unwrap();
+        s.type_in(&whole, &Typed::Transactions(Some(n)), Source { document: Some(doc), place: "page 2", region: "" })
+            .unwrap();
     }
     let v = s.extras().unwrap().volumes;
     let n = v[0].transactions.as_ref().unwrap();
@@ -199,9 +200,9 @@ fn typed_figures_replace_and_clear() {
     assert_eq!(s.documents().unwrap()[0].typed, 1);
     s.delete_document(doc).unwrap();
     assert_eq!(s.extras().unwrap().volumes[0].transactions.as_ref().unwrap().origin.document, None);
-    s.type_in(&whole, &Typed::Transactions(None), None, "").unwrap();
+    s.type_in(&whole, &Typed::Transactions(None), Source::default()).unwrap();
     assert!(s.extras().unwrap().volumes.is_empty());
-    let undated = s.type_in(&About::site(&r.site), &Typed::Transactions(Some(1)), None, "");
+    let undated = s.type_in(&About::site(&r.site), &Typed::Transactions(Some(1)), Source::default());
     assert!(matches!(undated, Err(StorageError::NeedsDay)));
 }
 
@@ -211,7 +212,7 @@ fn fields_are_named_once_and_take_their_answers_along() {
     let r = first(&s);
     let f = s.add_field(" Opened ", FieldKind::Date, Scope::Site).unwrap();
     assert!(matches!(s.add_field("OPENED", FieldKind::Text, Scope::Day), Err(StorageError::FieldExists(_))));
-    s.type_in(&About::site(&r.site), &Typed::Field(f, Some(Val::Date(d(1, 9)))), None, "").unwrap();
+    s.type_in(&About::site(&r.site), &Typed::Field(f, Some(Val::Date(d(1, 9)))), Source::default()).unwrap();
     s.rename_field(f, "Opening day").unwrap();
     let e = s.extras().unwrap();
     assert_eq!(e.customs[0].name, "Opening day");
@@ -238,4 +239,63 @@ fn version_3_files_are_upgraded() {
     let s = Store::open(&path, None).unwrap();
     assert!(s.is_healthy().unwrap() && s.extras().unwrap().notes.is_empty());
     assert_eq!(s.saved_views().unwrap().len(), 1);
+}
+
+#[test]
+fn version_4_files_are_upgraded() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    for step in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/version2.sql"),
+        include_str!("../src/version3.sql"),
+        include_str!("../src/version4.sql"),
+    ] {
+        old.execute_batch(step).unwrap();
+    }
+    old.execute_batch(
+        "INSERT INTO document (name, sha256, content, body, problem, added_at) VALUES
+             ('a.png', zeroblob(32), x'00', '', 'This is a picture, so its text cannot be searched.', '2026-01-01T00:00:00Z'),
+             ('b.doc', randomblob(32), x'00', '', 'This is the older Word format.', '2026-01-01T00:00:00Z');
+         PRAGMA user_version = 4;",
+    )
+    .unwrap();
+    drop(old);
+    let s = Store::open(&path, None).unwrap();
+    let docs = s.documents().unwrap();
+    assert!(s.is_healthy().unwrap());
+    assert_eq!(docs.iter().map(|d| d.problem.as_str()).collect::<Vec<_>>(), ["This is the older Word format.", ""]);
+}
+
+#[test]
+fn pages_of_a_scan_and_links_to_them() {
+    let (_dir, mut s, _) = store(BatchKind::Sample);
+    let r = first(&s);
+    let (doc, _) = s.add_document("scan.pdf", b"%PDF", "", "").unwrap();
+    s.add_pages(doc, &[1, 3]).unwrap();
+    let page = PageRow { number: 3, state: PageState::Checked, recipe: "{}".into(), text: "Late".into() };
+    s.save_page(doc, &page).unwrap();
+    s.add_pages(doc, &[1, 3]).unwrap();
+    let pages = s.documents().unwrap()[0].pages.clone();
+    assert_eq!((pages[0].number, pages[0].state), (1, PageState::Waiting));
+    assert_eq!(pages[1], page, "listing the pages again changes nothing");
+
+    let on = About::record(r.person, &r.site, r.day);
+    let from = Source { document: Some(doc), place: "Page 3", region: "box" };
+    s.type_in(&on, &Typed::Transactions(Some(9)), from).unwrap();
+    let other = r.day + chrono::Days::new(400);
+    let given = vec![(Given::Transactions(5), "Page 1 › A2".to_owned()), (Given::Dollars(Cents(7)), "x".to_owned())];
+    let regions = [("Page 1 › A2".to_owned(), "cell".to_owned())].into();
+    s.load(doc, &[row(&r, other, given)], false, &regions, |_| true).unwrap();
+    let all = s.extras().unwrap().volumes;
+    let origin = |day| all.iter().find(|v| v.day == day).unwrap();
+    let typed = &origin(r.day).transactions.as_ref().unwrap().origin;
+    assert_eq!((typed.region.as_str(), typed.place.as_str(), typed.loaded), ("box", "Page 3", false));
+    let read = origin(other);
+    assert_eq!(read.transactions.as_ref().unwrap().origin.region, "cell");
+    assert_eq!(read.dollars.as_ref().unwrap().origin.region, "");
+
+    s.delete_document(doc).unwrap();
+    assert!(s.documents().unwrap().is_empty() && s.is_healthy().unwrap());
 }

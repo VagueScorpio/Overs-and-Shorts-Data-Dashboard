@@ -5,16 +5,17 @@ use crate::desk::Edit;
 use crate::documents::{Checked, Loader, LoaderAction};
 use crate::importing::{Ask, text};
 use crate::job::Job;
+use crate::scans::pages_without_text;
 use eframe::egui;
 use osd_engine::About;
 use osd_import::{Book, ReadError, find_text};
-use osd_storage::{FILE_NAME, StorageError, Store};
+use osd_storage::{FILE_NAME, Source, StorageError, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The setting that remembers what the headings of tables meant.
-const HEADINGS: &str = "table_headings";
-const WAIT: &str = "Please wait for the current work to finish, then try again.";
+pub(crate) const HEADINGS: &str = "table_headings";
+pub(crate) const WAIT: &str = "Please wait for the current work to finish, then try again.";
 
 fn save(store: &mut Store, edit: Edit) -> Result<(), StorageError> {
     match edit {
@@ -22,12 +23,15 @@ fn save(store: &mut Store, edit: Edit) -> Result<(), StorageError> {
         Edit::ChangeNote(id, text) => store.change_note(id, &text),
         Edit::DeleteNote(id) => store.delete_note(id),
         Edit::Info(person, info) => store.set_info(person, &info),
-        Edit::Type { about, what, document, place } => store.type_in(&about, &what, document, &place),
+        Edit::Type { about, what, document, place, region } => {
+            store.type_in(&about, &what, Source { document, place: &place, region: &region })
+        }
         Edit::AddField(name, kind, scope) => store.add_field(&name, kind, scope).map(drop),
         Edit::RenameField(id, name) => store.rename_field(id, &name),
         Edit::DeleteField(id) => store.delete_field(id),
         Edit::Link(id, about) => store.link_document(id, &about),
         Edit::Unlink(link) => store.unlink_document(link),
+        Edit::Page(document, page) => store.save_page(document, &page),
     }
 }
 
@@ -64,7 +68,7 @@ impl Dashboard {
         self.problem = None;
         self.job = Some(Job::start("Attaching the files", true, ctx, move |p| {
             let mut store = Store::open(&db, None).map_err(text)?;
-            let (mut said, mut new) = (Vec::new(), 0);
+            let (mut said, mut new, mut unread) = (Vec::new(), 0, 0);
             let total = paths.len() as f32;
             for (i, path) in paths.iter().enumerate() {
                 if !p.report(i as f32 / total) {
@@ -74,8 +78,23 @@ impl Dashboard {
                 let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 let done =
                     std::fs::read(path).map_err(|e| format!("The file could not be opened. ({e})")).and_then(|bytes| {
-                        let found = find_text(&name, &bytes)?;
+                        let mut found = find_text(&name, &bytes)?;
+                        // A file that cannot be shown is still kept.
+                        let pages = if found.problem.is_empty() {
+                            pages_without_text(&name, &bytes, &found).unwrap_or_else(|why| {
+                                if found.text.is_empty() {
+                                    found.problem = why;
+                                }
+                                Vec::new()
+                            })
+                        } else {
+                            Vec::new()
+                        };
                         let added = store.add_document(&name, &bytes, &found.text, &found.problem).map_err(text)?;
+                        if added.1 {
+                            store.add_pages(added.0, &pages).map_err(text)?;
+                            unread += pages.len();
+                        }
                         if let Some(about) = &about {
                             store.link_document(added.0, about).map_err(text)?;
                         }
@@ -89,6 +108,10 @@ impl Dashboard {
             }
             if new > 0 {
                 said.insert(0, if new == 1 { "Attached 1 file.".to_owned() } else { format!("Attached {new} files.") });
+            }
+            if unread > 0 {
+                let pages = if unread == 1 { "1 page has".to_owned() } else { format!("{unread} pages have") };
+                said.push(format!("{pages} no text, like a scan. Press “Read the pages” to let the PC read them."));
             }
             Ok(Done::Said(said.join("\n")))
         }));
@@ -181,10 +204,11 @@ impl Dashboard {
             LoaderAction::Load => {
                 let Some(c) = &l.checked else { return };
                 let (read, id, add) = (Arc::clone(&c.read), l.document, l.add_unknown);
+                let regions = l.regions.clone();
                 let known = serde_json::to_string(&l.known()).unwrap_or_default();
                 self.job = Some(Job::start("Saving the figures", true, ctx, move |p| {
                     let mut store = Store::open(&db, None).map_err(text)?;
-                    match store.load(id, &read.rows, add, |f| p.report(f)) {
+                    match store.load(id, &read.rows, add, &regions, |f| p.report(f)) {
                         Err(StorageError::Cancelled) => {
                             return Ok(Done::Cancelled("Cancelled. No figures were saved."));
                         }

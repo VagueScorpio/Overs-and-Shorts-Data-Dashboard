@@ -11,6 +11,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub struct Found {
     pub text: String,
     pub problem: String,
+    /// For each page of a PDF, whether it has text. Later pages may be missing.
+    pub pages: Vec<bool>,
 }
 
 /// File endings that can be attached.
@@ -23,6 +25,12 @@ const TABLES: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
 
 pub fn ending(name: &str) -> String {
     name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
+}
+
+/// True if the file is made of pages that Windows can show as pictures.
+pub fn has_pages(name: &str) -> bool {
+    let kind = ending(name);
+    kind == "pdf" || PICTURES.contains(&kind.as_str())
 }
 
 /// True if the file can be read as a table.
@@ -39,13 +47,17 @@ pub fn find_text(name: &str, bytes: &[u8]) -> Result<Found, String> {
     if bytes.len() > MAX_FILE {
         return Err(ReadError::TooLarge.to_string());
     }
-    let problem = |text: &str| Found { text: String::new(), problem: text.to_owned() };
+    let problem = |text: &str| Found { problem: text.to_owned(), ..Found::default() };
     if PICTURES.contains(&kind.as_str()) {
-        return Ok(problem("This is a picture, so its text cannot be searched."));
+        return Ok(Found::default());
     }
     // The libraries that read these can panic on badly broken files.
+    let mut pages = Vec::new();
     let read = catch_unwind(AssertUnwindSafe(|| match kind.as_str() {
-        "pdf" => pdf(bytes),
+        "pdf" => pdf(bytes).map(|all| {
+            pages = all.iter().map(|t| t.chars().any(char::is_alphanumeric)).collect();
+            all.join("\n")
+        }),
         "docx" => word(bytes).map_err(|e| e.to_string()),
         "doc" => Err("This is the older Word format. Save it as .docx in Word to make its text searchable.".to_owned()),
         "rtf" => Err("Text in this type of file cannot be read. Save it as .docx to make it searchable.".to_owned()),
@@ -56,11 +68,9 @@ pub fn find_text(name: &str, bytes: &[u8]) -> Result<Found, String> {
     Ok(match read {
         Ok(text) => {
             let text = tidy(&text);
-            let empty = match kind.as_str() {
-                "pdf" => "No text was found. This may be a scan, which is a picture of a page.",
-                _ => "No text was found.",
-            };
-            Found { problem: if text.is_empty() { empty.to_owned() } else { String::new() }, text }
+            // A PDF without text is a scan, and its pages can be read.
+            let empty = text.is_empty() && kind != "pdf";
+            Found { problem: if empty { "No text was found.".to_owned() } else { String::new() }, text, pages }
         }
         Err(why) => problem(&why),
     })
@@ -75,9 +85,13 @@ fn tidy(text: &str) -> String {
     lines.filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-fn pdf(bytes: &[u8]) -> Result<String, String> {
-    use pdf_extract::{Error, OutputError};
-    pdf_extract::extract_text_from_mem(bytes).map_err(|e| match e {
+/// The text of each page.
+fn pdf(bytes: &[u8]) -> Result<Vec<String>, String> {
+    use pdf_extract::{Error, OutputError, extract_text_from_mem, extract_text_from_mem_by_pages};
+    // By pages, it stops at the first page it cannot read and does not say why.
+    let read = extract_text_from_mem_by_pages(bytes)
+        .and_then(|pages| if pages.is_empty() { extract_text_from_mem(bytes).map(|t| vec![t]) } else { Ok(pages) });
+    read.map_err(|e| match e {
         OutputError::PdfError(Error::InvalidPassword | Error::Decryption(_) | Error::UnsupportedSecurityHandler(_)) => {
             "This PDF is protected with a password, so its text could not be read.".to_owned()
         }

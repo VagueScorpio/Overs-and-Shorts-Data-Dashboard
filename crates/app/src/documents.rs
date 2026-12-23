@@ -4,12 +4,13 @@
 use crate::desk::{Around, Edit, FigureForm, Pick, about_text, field};
 use crate::filters::menu;
 use crate::look::{count, scrolled};
+use crate::scans::{ScanAction, Scans, can_open, waiting};
 use crate::views::Go;
 use eframe::egui::{self, RichText, Ui};
 use osd_engine::{About, Custom};
 use osd_import::{Book, Role, TableMap, TableRead, guess_heading, is_table, profile::col_name, read_table, show};
-use osd_storage::{DocumentRow, LoadPlan};
-use std::collections::BTreeMap;
+use osd_storage::{DocumentRow, LoadPlan, PageState};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 fn size_text(bytes: i64) -> String {
@@ -18,6 +19,30 @@ fn size_text(bytes: i64) -> String {
         1024..1_048_576 => format!("{} KB", bytes / 1024),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
+}
+
+/// The text of a file, then of its scanned pages.
+fn all_text(d: &DocumentRow) -> String {
+    let mut out = d.text.clone();
+    for p in d.pages.iter().filter(|p| !p.text.is_empty()) {
+        let checked = if p.state == PageState::Checked { "" } else { ", not checked" };
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out += &format!("[Page {}{checked}]\n{}", p.number, p.text);
+    }
+    out
+}
+
+/// Where the text was found, unless it is the file's own.
+fn found_on(d: &DocumentRow, find: &str) -> Option<String> {
+    if let Some(part) = around(&d.text, find) {
+        return Some(part);
+    }
+    d.pages.iter().find_map(|p| {
+        let checked = if p.state == PageState::Checked { "" } else { ", not checked" };
+        around(&p.text, find).map(|part| format!("Page {}{checked}: {part}", p.number))
+    })
 }
 
 /// The documents about exactly this, each with a way to open it.
@@ -56,6 +81,30 @@ pub struct DocumentsPage {
     typing: Option<(i64, Pick, FigureForm)>,
     deleting: Option<i64>,
     pub loader: Option<Box<Loader>>,
+    pub scans: Scans,
+}
+
+const READ_HELP: &str = "Windows turns the pictures into text on this PC. Handwriting and poor scans may read badly, so compare each page before you rely on it.";
+
+/// How far the pages of a scan have come.
+fn pages_text(d: &DocumentRow) -> String {
+    let of = |s| d.pages.iter().filter(|p| p.state == s).count() as u64;
+    if waiting(d).is_none() {
+        return "This file has no text of its own. The PC can try to read its pages.".to_owned();
+    }
+    if d.pages.is_empty() {
+        return "Every page has text of its own.".to_owned();
+    }
+    let said: Vec<String> = [
+        (PageState::Waiting, "not read yet"),
+        (PageState::Read, "read but not checked"),
+        (PageState::Checked, "checked"),
+    ]
+    .into_iter()
+    .filter(|(s, _)| of(*s) > 0)
+    .map(|(s, what)| format!("{} {what}", count(of(s))))
+    .collect();
+    format!("Scanned pages: {}.", said.join(", "))
 }
 
 /// More text than this is slow to lay out. All of it can still be searched.
@@ -66,6 +115,7 @@ impl DocumentsPage {
     pub fn saved(&mut self) {
         self.linking = None;
         self.deleting = None;
+        self.scans.saved();
         if let Some((.., form)) = &mut self.typing {
             form.saved();
         }
@@ -74,6 +124,9 @@ impl DocumentsPage {
     pub fn show(&mut self, ui: &mut Ui, a: Around<'_>) -> Option<Go> {
         if let Some(l) = &mut self.loader {
             return l.show(ui, a);
+        }
+        if self.scans.is_open() {
+            return self.scans.show(ui, a);
         }
         ui.add_space(8.0);
         ui.heading("Documents");
@@ -86,18 +139,27 @@ impl DocumentsPage {
             }
             field(ui, "Search names and text", &mut self.find, 220.0);
         });
+        let unread: Vec<i64> = a.docs.iter().filter(|d| waiting(d) != Some(0)).map(|d| d.id).collect();
+        if unread.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} files have pages the PC has not read yet.", count(unread.len() as u64)));
+                if ui.add_enabled(!a.busy, egui::Button::new("Read them all")).on_hover_text(READ_HELP).clicked() {
+                    go = Some(Go::ReadPages(unread));
+                }
+            });
+        }
         ui.add_space(8.0);
         if a.docs.is_empty() {
             ui.weak("Nothing is attached yet. You can also drop files on this page.");
             return go;
         }
         let find = self.find.trim().to_lowercase();
-        let hit = |d: &&DocumentRow| {
-            find.is_empty() || d.name.to_lowercase().contains(&find) || d.text.to_lowercase().contains(&find)
-        };
+        let hit =
+            |d: &&DocumentRow| find.is_empty() || d.name.to_lowercase().contains(&find) || found_on(d, &find).is_some();
         // Searching long texts again for every frame would be slow.
         let id = ui.scope_id().with("found");
-        let key = (find.clone(), a.docs.iter().map(|d| d.id).collect::<Vec<_>>());
+        // The list gets a new address whenever something in it changes.
+        let key = (find.clone(), vec![a.docs.as_ptr() as i64, a.docs.len() as i64]);
         let found = ui.data(|d| d.get_temp::<((String, Vec<i64>), Vec<i64>)>(id)).filter(|(k, _)| *k == key);
         let found = found.map(|(_, f)| f).unwrap_or_else(|| {
             let f: Vec<i64> = a.docs.iter().filter(hit).map(|d| d.id).collect();
@@ -130,8 +192,11 @@ impl DocumentsPage {
         if !d.problem.is_empty() {
             ui.label(&d.problem);
         }
+        if can_open(d) {
+            ui.label(pages_text(d));
+        }
         if !find.is_empty()
-            && let Some(part) = around(&d.text, find)
+            && let Some(part) = found_on(d, find)
         {
             ui.label(RichText::new(part).italics());
         }
@@ -157,7 +222,24 @@ impl DocumentsPage {
             ui.label(format!("Typed figures that name it as their source: {}.", count(d.typed.unsigned_abs())));
         }
         ui.horizontal_wrapped(|ui| {
-            if !d.text.is_empty() {
+            if can_open(d) {
+                if waiting(d) != Some(0)
+                    && ui.add_enabled(!a.busy, egui::Button::new("Read the pages")).on_hover_text(READ_HELP).clicked()
+                {
+                    go = Some(Go::ReadPages(vec![d.id]));
+                }
+                let next = d.pages.iter().find(|p| p.state != PageState::Checked).or(d.pages.first());
+                let label = if d.pages.iter().any(|p| p.state == PageState::Read) {
+                    "Check the pages…"
+                } else {
+                    "Open the pages…"
+                };
+                let r = ui.add_enabled(!a.busy, egui::Button::new(label));
+                if r.on_hover_text("See each page beside its text, and take figures from it.").clicked() {
+                    go = Some(Go::Scan(ScanAction::Open(d.id, next.map_or(1, |p| p.number))));
+                }
+            }
+            if !d.text.is_empty() || d.pages.iter().any(|p| !p.text.is_empty()) {
                 let open = self.text_of == Some(d.id);
                 if ui.button(if open { "Hide the text" } else { "Show the text" }).clicked() {
                     self.text_of = (!open).then_some(d.id);
@@ -214,10 +296,7 @@ impl DocumentsPage {
             pick.show(ui, a.choices, "the whole site", "no site");
             match pick.about() {
                 Some(about) if about != About::default() => {
-                    let edits = form.show(ui, a, &about);
-                    if !edits.is_empty() {
-                        go = Some(Go::Edit(edits));
-                    }
+                    go = form.show(ui, a, &about).or(go.take());
                 }
                 _ => {
                     ui.weak("Choose who or where, and when.");
@@ -229,11 +308,12 @@ impl DocumentsPage {
             self.typing = None;
         }
         if self.text_of == Some(d.id) {
-            let shown: String = d.text.chars().take(MOST_TEXT).collect();
+            let all = all_text(d);
+            let shown: String = all.chars().take(MOST_TEXT).collect();
             egui::ScrollArea::vertical().id_salt("text").max_height(260.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(&shown);
-                if shown.len() < d.text.len() {
+                if shown.len() < all.len() {
                     ui.weak("The rest is not shown here, but a search looks through all of it.");
                 }
             });
@@ -265,6 +345,8 @@ pub struct Loader {
     known: BTreeMap<String, Role>,
     pub checked: Option<Checked>,
     pub add_unknown: bool,
+    /// For a scanned page, which part of it each cell is.
+    pub regions: HashMap<String, String>,
 }
 
 const FIRST_ROWS: usize = 12;
@@ -283,9 +365,15 @@ impl Loader {
             known,
             checked: None,
             add_unknown: false,
+            regions: HashMap::new(),
         };
         l.start();
         l
+    }
+
+    pub fn with_regions(mut self, regions: HashMap<String, String>) -> Loader {
+        self.regions = regions;
+        self
     }
 
     /// Finds the headings on this tab, and what they meant last time.
@@ -334,9 +422,10 @@ impl Loader {
 
     fn show(&mut self, ui: &mut Ui, a: Around<'_>) -> Option<Go> {
         let mut go = None;
+        let back = if self.regions.is_empty() { "◄ Back to documents" } else { "◄ Back to the page" };
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!a.busy, egui::Button::new("◄ Back to documents")).clicked() {
+            if ui.add_enabled(!a.busy, egui::Button::new(back)).clicked() {
                 go = Some(Go::Loader(LoaderAction::Close));
             }
             ui.heading("Read figures from a table");

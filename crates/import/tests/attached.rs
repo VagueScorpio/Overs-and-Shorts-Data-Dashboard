@@ -2,7 +2,7 @@
 
 use chrono::NaiveDate;
 use osd_engine::{Cents, Custom, FieldKind, Given, Scope, Val};
-use osd_import::{Book, Role, TableMap, find_text, guess_heading, read_table};
+use osd_import::{Book, Role, TableMap, find_text, guess_heading, has_pages, read_table};
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
 use std::io::{Cursor, Write};
 use zip::ZipWriter;
@@ -69,8 +69,12 @@ fn files_without_text_say_why() {
         assert_eq!(f.text, "", "{name}");
         f.problem
     };
-    assert!(why("scan.pdf", &pdf("")).contains("scan"));
-    assert!(why("a.png", b"\x89PNG").contains("picture"));
+    // Scans have no problem. Their pages can be read.
+    let scan = find_text("scan.pdf", &pdf("")).unwrap();
+    assert_eq!((scan.text.as_str(), scan.problem.as_str(), scan.pages), ("", "", vec![false]));
+    assert_eq!(find_text("memo.pdf", &pdf("Late")).unwrap().pages, [true]);
+    assert_eq!(why("a.png", b"\x89PNG"), "");
+    assert!(has_pages("a.TIFF") && has_pages("b.pdf") && !has_pages("c.docx"));
     assert!(why("a.doc", b"\xd0\xcf\x11\xe0").contains("older Word"));
     assert!(why("a.txt", b"").contains("No text"));
     for name in ["a.pdf", "a.docx", "a.xlsx", "a.txt"] {

@@ -6,6 +6,7 @@ use crate::lens;
 use crate::look::{scrolled, set_look};
 use crate::pages::{ImportsPage, PeoplePage};
 use crate::saved::Action;
+use crate::scans::Opened;
 use crate::views::{Go, Views};
 use crate::wizard::{Checked, Wizard};
 use eframe::egui::{self, RichText, Theme, Ui};
@@ -58,6 +59,7 @@ pub(crate) enum Done {
     Planned(TableChecked),
     /// Figures from a table are saved.
     Loaded,
+    Page(Box<Opened>),
 }
 
 pub(crate) enum Stage {
@@ -136,6 +138,8 @@ pub struct Dashboard {
     /// Settings not saved yet, because a job is using the database.
     unsaved: BTreeMap<&'static str, String>,
     sample_plan: Plan,
+    /// Stands in for the languages Windows can read. Only tests set it.
+    pub(crate) languages: Option<Vec<osd_scan::Language>>,
 }
 
 impl Dashboard {
@@ -154,6 +158,7 @@ impl Dashboard {
             came_from: None,
             unsaved: BTreeMap::new(),
             sample_plan: Plan::FULL,
+            languages: None,
         };
         d.use_folder(dir, ctx);
         d
@@ -166,7 +171,12 @@ impl Dashboard {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.views.documents.scans.is_working()
+    }
+
+    /// Saves a small choice as soon as nothing else is using the database.
+    pub(crate) fn remember(&mut self, name: &'static str, value: String) {
+        self.unsaved.insert(name, value);
     }
 
     pub(crate) fn use_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
@@ -386,6 +396,8 @@ impl Dashboard {
             Go::SaveCopy(id) => return self.save_copy(id),
             Go::OpenTable(id) => return self.open_table(id, ctx),
             Go::Loader(action) => return self.run_loader(action, ctx),
+            Go::ReadPages(ids) => return self.read_pages(&ids, ctx),
+            Go::Scan(action) => return self.run_scan(action, ctx),
             go => go,
         };
         let Stage::Ready(s) = &self.stage else { return };
@@ -528,6 +540,7 @@ impl Dashboard {
                 self.views.documents.loader = Some(l);
                 return;
             }
+            Ok(Done::Page(opened)) => return self.page_opened(*opened),
             Ok(Done::Planned(c)) => {
                 if let Some(l) = &mut self.views.documents.loader {
                     l.checked = Some(c);
@@ -537,7 +550,9 @@ impl Dashboard {
             Ok(Done::Said(text)) => self.problem = Some(text).filter(|t| !t.is_empty()),
             Ok(Done::Loaded) => {
                 self.views.documents.loader = None;
-                self.problem = Some("Saved. You can take these figures back on this page at any time.".to_owned());
+                self.views.documents.scans.table_used();
+                self.problem =
+                    Some("Saved. You can take these figures back on the Documents page at any time.".to_owned());
             }
             Ok(Done::Changed) => {}
             Ok(Done::Imported) => {

@@ -264,10 +264,7 @@ impl CountsPage {
                 pick.show(ui, a.choices, "the whole site", "choose a site");
                 match pick.about() {
                     Some(about) if about.site.is_some() && matches!(about.when, When::Day(_)) => {
-                        let edits = form.show(ui, a, &about);
-                        if !edits.is_empty() {
-                            go = Some(Go::Edit(edits));
-                        }
+                        go = form.show(ui, a, &about).or(go.take());
                     }
                     _ => {
                         ui.weak("Choose a site and one day.");

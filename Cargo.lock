@@ -1708,6 +1708,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2606,7 +2608,7 @@ dependencies = [
 
 [[package]]
 name = "osd-engine"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -2617,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "osd-import"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -2633,8 +2635,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "osd-scan"
+version = "1.6.0"
+dependencies = [
+ "image",
+ "serde",
+ "windows",
+]
+
+[[package]]
 name = "osd-storage"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "osd-engine",
@@ -2646,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "over-short-dashboard"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -2654,6 +2665,7 @@ dependencies = [
  "egui_kittest",
  "osd-engine",
  "osd-import",
+ "osd-scan",
  "osd-storage",
  "raw-window-handle",
  "rfd",

@@ -111,6 +111,17 @@ impl Book {
         Ok(Book { name: name.to_owned(), bytes, tabs, has_marks })
     }
 
+    /// One tab of plain text, such as a table read from a scanned page.
+    pub fn from_rows(name: &str, tab: &str, rows: &[Vec<String>]) -> Result<Book, ReadError> {
+        let mut t = Tab { name: tab.to_owned(), ..Tab::default() };
+        for (row, texts) in (0u32..).zip(rows) {
+            for (col, text) in (0u16..=u16::MAX).zip(texts).filter(|(_, t)| !t.trim().is_empty()) {
+                t.put(row, col, Value::Text(text.trim().to_owned()), Look::default())?;
+            }
+        }
+        Ok(Book { name: name.to_owned(), bytes: Vec::new(), tabs: vec![t], has_marks: false })
+    }
+
     /// The file name without its ending.
     pub fn stem(&self) -> &str {
         self.name.rsplit_once('.').map_or(&self.name, |(stem, _)| stem)

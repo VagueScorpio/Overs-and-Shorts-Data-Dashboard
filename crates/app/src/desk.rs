@@ -2,12 +2,13 @@
 
 use crate::filters::{Choices, menu};
 use crate::look::{count, scrolled};
+use crate::scans::ScanAction;
 use crate::views::Go;
 use chrono::NaiveDate;
 use eframe::egui::{self, Ui};
 use osd_engine::{About, Books, Cents, Custom, FieldKind, Filter, Note, Origin, Scope, Val, When, read_date};
 use osd_import::whole_number;
-use osd_storage::{DocumentRow, Typed};
+use osd_storage::{DocumentRow, PageRow, Typed};
 
 /// A change the user asked for. The dashboard saves it.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,12 +17,13 @@ pub enum Edit {
     ChangeNote(i64, String),
     DeleteNote(i64),
     Info(i64, osd_engine::Info),
-    Type { about: About, what: Typed, document: Option<i64>, place: String },
+    Type { about: About, what: Typed, document: Option<i64>, place: String, region: String },
     AddField(String, FieldKind, Scope),
     RenameField(i64, String),
     DeleteField(i64),
     Link(i64, About),
     Unlink(i64),
+    Page(i64, PageRow),
 }
 
 /// What the forms need to know about everything else.
@@ -324,6 +326,17 @@ pub fn source_text(o: &Origin) -> String {
     }
 }
 
+/// Where a figure came from. One read from a scan opens that part of the page.
+fn source(ui: &mut Ui, o: &Origin) -> Option<Go> {
+    let text = source_text(o);
+    let Some((id, _)) = o.document.as_ref().filter(|_| !o.region.is_empty()) else {
+        ui.weak(text);
+        return None;
+    };
+    let open = ui.link(text).on_hover_text("Show it on the page it was read from").clicked();
+    open.then(|| Go::Scan(ScanAction::Show(*id, o.region.clone())))
+}
+
 /// Counts and field answers for one attendant, site or day.
 #[derive(Default)]
 pub struct FigureForm {
@@ -331,9 +344,16 @@ pub struct FigureForm {
     lines: Vec<Line>,
     document: Option<i64>,
     place: String,
+    /// The part of a scanned page, and what was read there.
+    scan: Option<(String, String)>,
 }
 
 impl FigureForm {
+    /// For figures read from one part of a scanned page.
+    pub fn from_scan(document: i64, place: String, region: String, read: String) -> FigureForm {
+        FigureForm { document: Some(document), place, scan: Some((region, read)), ..FigureForm::default() }
+    }
+
     pub fn from_document(id: i64) -> FigureForm {
         FigureForm { document: Some(id), ..FigureForm::default() }
     }
@@ -373,8 +393,7 @@ impl FigureForm {
         self.made_for = Some(about.clone());
     }
 
-    /// Returns every change to save.
-    pub fn show(&mut self, ui: &mut Ui, a: Around<'_>, about: &About) -> Vec<Edit> {
+    pub fn show(&mut self, ui: &mut Ui, a: Around<'_>, about: &About) -> Option<Go> {
         if self.made_for.as_ref() != Some(about) {
             self.fill(about, a.books);
         }
@@ -384,8 +403,9 @@ impl FigureForm {
             } else {
                 "There is nothing to fill in here yet. Make a field of your own on the Own fields page."
             });
-            return Vec::new();
+            return None;
         }
+        let mut go = None;
         let mut ready = true;
         for (i, l) in self.lines.iter_mut().enumerate() {
             let (name, help) = match &l.what {
@@ -411,7 +431,15 @@ impl FigureForm {
                         }
                     });
                 } else {
-                    field(ui, &name, &mut l.text, 130.0).on_hover_text(help);
+                    ui.horizontal_wrapped(|ui| {
+                        field(ui, &name, &mut l.text, 130.0).on_hover_text(help);
+                        if let Some((_, read)) = &self.scan
+                            && !read.is_empty()
+                            && ui.small_button("Use what was read").clicked()
+                        {
+                            l.text.clone_from(read);
+                        }
+                    });
                 }
             });
             if l.read().is_none() {
@@ -422,10 +450,10 @@ impl FigureForm {
                 ready = false;
             }
             if let Some(o) = &l.origin {
-                ui.weak(source_text(o));
+                go = source(ui, o).or(go);
             }
         }
-        if !a.docs.is_empty() {
+        if self.scan.is_none() && !a.docs.is_empty() {
             let name = self.document.and_then(|d| a.docs.iter().find(|r| r.id == d)).map_or("none", |d| &d.name);
             menu(ui, &format!("Source document: {name}"), |ui| {
                 ui.radio_value(&mut self.document, None, "None, I typed it in");
@@ -442,11 +470,18 @@ impl FigureForm {
         let changed: Vec<&Line> = self.lines.iter().filter(|l| l.text.trim() != l.was).collect();
         let can = ready && !changed.is_empty() && !a.busy;
         if !ui.add_enabled(can, egui::Button::new("Save these figures")).clicked() {
-            return Vec::new();
+            return go;
         }
         let place = if self.document.is_some() { self.place.trim() } else { "" };
-        let edit = |what| Edit::Type { about: about.clone(), what, document: self.document, place: place.to_owned() };
-        changed.iter().filter_map(|l| l.read()).map(edit).collect()
+        let region = self.scan.as_ref().map(|(r, _)| r.clone()).unwrap_or_default();
+        let edit = |what| Edit::Type {
+            about: about.clone(),
+            what,
+            document: self.document,
+            place: place.to_owned(),
+            region: region.clone(),
+        };
+        Some(Go::Edit(changed.iter().filter_map(|l| l.read()).map(edit).collect()))
     }
 }
 
@@ -535,10 +570,7 @@ impl Desk {
         go = self.notes.add(ui, a, false).map(|e| Go::Edit(vec![e])).or(go);
         ui.separator();
         ui.strong("Counts and own fields");
-        let edits = self.figures.show(ui, a, about);
-        if !edits.is_empty() {
-            go = Some(Go::Edit(edits));
-        }
+        go = self.figures.show(ui, a, about).or(go);
         ui.separator();
         ui.strong("Documents");
         go = crate::documents::linked(ui, a, about).or(go);

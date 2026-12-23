@@ -87,6 +87,9 @@ pub struct Origin {
     pub document: Option<(i64, String)>,
     /// The tab and cell, or the page the user named.
     pub place: String,
+    /// The part of a scanned page it was read from. Only the window knows how to
+    /// read this. Empty for everything else.
+    pub region: String,
     /// True if it was read from the document's cells, and not typed.
     pub loaded: bool,
 }
