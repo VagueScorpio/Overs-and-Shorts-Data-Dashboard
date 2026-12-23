@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.2 adds filters, and a view for each attendant and each site. Charts come next.
+Version 1.3 adds charts, a calendar, patterns and side-by-side comparisons. Saved views and flags come next.
 
 | Version | Adds |
 |---|---|
@@ -35,7 +35,15 @@ Your original files are never changed. Every import can be undone on the Imports
 
 ### Looking around
 
-The filter bar on top applies to Home, Attendants, Sites and the data table. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
+The filter bar on top applies to every page except Imports and Names. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
+
+- **Trends** shows change over time, by day, week, month or year.
+- **Calendar** shows one square for each day.
+- **Patterns** shows weekdays and parts of the month.
+- **Distribution** shows how big the errors are.
+- **Compare** puts attendants, sites or periods side by side.
+
+Click any bar, square or box to open its records.
 
 Streaks count calendar days. The files cannot show days off, so those count as clean.
 

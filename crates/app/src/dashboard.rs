@@ -256,7 +256,7 @@ impl Dashboard {
                 }
                 _ if s.books.records.is_empty() => self.show_empty(ui),
                 Page::Home => {
-                    scrolled(ui, |ui| {
+                    scrolled(ui, "Home", |ui| {
                         go = self.views.show_home(ui, &s.books);
                         remove = show_storage(ui, s, busy);
                     });

@@ -4,6 +4,7 @@ TABLE OF CONTENTS
   1. Version 1.0 - Foundation (December 22, 2026)
   2. Version 1.1 - Importing spreadsheets (December 22, 2026)
   3. Version 1.2 - Filters and views (December 22, 2026)
+  4. Version 1.3 - Charts, calendar, patterns and compare (December 22, 2026)
 
 
 ================================================================
@@ -126,3 +127,47 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.2.md.
+
+
+================================================================
+4. VERSION 1.3 - CHARTS, CALENDAR, PATTERNS AND COMPARE (December 22, 2026)
+================================================================
+
+WHAT CHANGED
+  - Trends: a chart and table by day, week (Sunday to Saturday), month or
+    year. The day chart has a 7-day rolling average.
+  - Calendar: one square for each day, darker or brighter for bigger amounts.
+  - Patterns: errors by weekday, by part of the month (days 1 to 10, 11 to 20,
+    21 to the end), and on the first and last days of the month.
+  - Distribution: how many errors there are of each size, and box plots by
+    site, attendant or weekday.
+  - Compare: two or more attendants, sites or periods side by side, with the
+    change as a number and a percent.
+  - Trends, Calendar, Patterns and Distribution are also tabs on every
+    attendant and site.
+  - Point at any bar, square or box for its figures, and click it for the
+    records behind it. Charts also work with the Tab, arrow and Enter keys.
+  - Pages scroll to follow the Tab key.
+
+WHY
+  - A table answers "how much". A chart answers "is it changing", and "is it
+    always the same day".
+
+HOW
+  - The charts are drawn by the app itself. A ready-made chart library would
+    not have let every mark be clicked, reached by keyboard and read aloud.
+  - A day no file covers is striped or left empty. It is never drawn as zero,
+    because "nothing went wrong" and "nobody wrote it down" are different.
+  - The rolling average appears only where all seven days are known.
+  - Patterns show each group's share of errors beside its share of days. Days
+    21 to the end hold more days, so more errors there may mean nothing.
+  - Percent change goes by size. (10.00) to (15.00) is +50%.
+  - Under five errors, patterns and percent changes read "Not enough data". A
+    period without data reads "No comparison data available".
+
+LIMITS
+  - Saved filters cannot be compared yet. They come in version 1.4.
+  - Charts cannot be saved as pictures yet. Exports come in version 1.8.
+
+TESTING
+  - See docs/TEST-NOTES-v1.3.md.

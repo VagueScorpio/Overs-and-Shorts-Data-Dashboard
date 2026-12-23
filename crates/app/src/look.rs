@@ -114,8 +114,8 @@ pub fn marks(ui: &Ui) -> Marks {
 }
 
 /// A page that scrolls up and down, and follows the Tab key to things that are
-/// out of sight.
-pub fn scrolled<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+/// out of sight. Pages with different names keep their own places.
+pub fn scrolled<R>(ui: &mut Ui, name: impl egui::AsIdSalt, content: impl FnOnce(&mut Ui) -> R) -> R {
     let page = |ui: &mut Ui| {
         let out = content(ui);
         let focus = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
@@ -124,5 +124,5 @@ pub fn scrolled<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         }
         out
     };
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, page).inner
+    egui::ScrollArea::vertical().id_salt(name).auto_shrink(false).show(ui, page).inner
 }

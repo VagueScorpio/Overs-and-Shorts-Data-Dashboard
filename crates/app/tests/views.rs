@@ -620,3 +620,17 @@ fn full_size_charts_draw_in_under_a_second() {
     menu(&mut w, "All records");
     time(&mut w, "Shorts only", &|w| press(w, "Shorts only"));
 }
+
+#[test]
+fn every_page_keeps_its_own_place() {
+    let (_dir, mut w, _) = open();
+    open_page(&mut w, "Patterns");
+    let top = w.get_by_label("Sunday").rect().min.y;
+    w.get_by_label("Last day").focus();
+    w.run();
+    assert!(w.get_by_label("Sunday").rect().min.y < top - 100.0);
+    open_page(&mut w, "Distribution");
+    assert!(w.get_by_label_contains("Figures of 0.00 are left out.").rect().min.y > 90.0, "starts at the top");
+    open_page(&mut w, "Patterns");
+    assert!(w.get_by_label("Sunday").rect().min.y < top - 100.0, "stays where it was");
+}

@@ -422,7 +422,7 @@ impl Views {
             Tab::Summary => {
                 let one_sided = matches!(self.bar.filter.kind, Kind::Overs | Kind::Shorts);
                 let mut go = None;
-                scrolled(ui, |ui| show_summary(ui, p, one_sided, &mut go));
+                scrolled(ui, ("Summary", &p.title), |ui| show_summary(ui, p, one_sided, &mut go));
                 go
             }
             Tab::Lens(page) => p.lens.show(ui, page, self.version, &mut self.chosen, books),

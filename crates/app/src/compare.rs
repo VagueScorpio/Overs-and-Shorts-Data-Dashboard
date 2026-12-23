@@ -187,7 +187,7 @@ impl Compare {
         }
         ui.add_space(8.0);
         let mut go = None;
-        scrolled(ui, |ui| {
+        scrolled(ui, "Compare", |ui| {
             self.notes(ui);
             go = self.chart(ui).or(self.table(ui, !filter.splits_days() && self.of != Of::Attendants));
             ui.add_space(12.0);

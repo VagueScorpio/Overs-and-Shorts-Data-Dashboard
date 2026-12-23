@@ -141,15 +141,16 @@ impl Lens {
     }
 
     pub fn show(&mut self, ui: &mut Ui, page: Page, version: u64, choices: &mut Choices, books: &Books) -> Option<Go> {
+        let name = (page.name(), self.who.clone());
         match page {
             Page::Trends => {
                 // In a small window the page scrolls, so the table keeps some room.
                 let room = ui.available_height();
-                scrolled(ui, |ui| self.show_trends(ui, room, version, choices, books))
+                scrolled(ui, name, |ui| self.show_trends(ui, room, version, choices, books))
             }
-            Page::Calendar => scrolled(ui, |ui| self.show_calendar(ui, choices, books)),
-            Page::Patterns => scrolled(ui, |ui| self.show_patterns(ui, choices, books)),
-            Page::Distribution => scrolled(ui, |ui| self.show_distribution(ui, choices, books)),
+            Page::Calendar => scrolled(ui, name, |ui| self.show_calendar(ui, choices, books)),
+            Page::Patterns => scrolled(ui, name, |ui| self.show_patterns(ui, choices, books)),
+            Page::Distribution => scrolled(ui, name, |ui| self.show_distribution(ui, choices, books)),
         }
     }
 
