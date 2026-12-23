@@ -15,8 +15,8 @@ pub mod trends;
 
 pub use books::{Books, Period, PeriodLine, PersonLine, Receipt, Record, Remark, SiteLine, Takings, View, share};
 pub use extras::{
-    About, Answer, Custom, Extras, FieldKind, Figure, Given, GivenRow, Happening, Info, Note, Origin, Rates, Rule,
-    Scope, Spot, Status, Val, Volume, When, read_date,
+    About, Answer, Counted, Custom, Extras, FieldKind, Figure, Given, GivenRow, Happening, Info, Note, Origin, Rates,
+    Rule, Scope, Spot, Status, Val, Volume, When, read_date,
 };
 pub use filter::{Filter, Kind, Part};
 pub use flags::{Flag, Reason, Rules};

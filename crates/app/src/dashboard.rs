@@ -1,3 +1,4 @@
+use crate::documents::{Checked as TableChecked, Loader};
 use crate::folder;
 use crate::importing::{Ask, ReadFiles, remove_sample};
 use crate::job::Job;
@@ -10,11 +11,12 @@ use crate::wizard::{Checked, Wizard};
 use eframe::egui::{self, RichText, Theme, Ui};
 use osd_engine::Books;
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
-use osd_storage::{BatchKind, Changes, FILE_NAME, Import, ImportRow, PersonRow, StorageError, Store};
+use osd_storage::{BatchKind, Changes, DocumentRow, FILE_NAME, Import, ImportRow, PersonRow, StorageError, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const NOT_LOADED: &str = "Cancelled. Nothing was loaded.";
 // Names of settings kept in the database.
@@ -33,6 +35,10 @@ pub enum Page {
     Pivot,
     Flags,
     Table,
+    Notes,
+    Counts,
+    Documents,
+    Fields,
     Imports,
     People,
 }
@@ -46,6 +52,12 @@ pub(crate) enum Done {
     Checked(Checked),
     Compared(Changes),
     Imported,
+    /// The database changed, and this says how.
+    Said(String),
+    Table(Box<Loader>),
+    Planned(TableChecked),
+    /// Figures from a table are saved.
+    Loaded,
 }
 
 pub(crate) enum Stage {
@@ -66,6 +78,7 @@ pub(crate) struct Session {
     people: Vec<PersonRow>,
     /// Saved views, as (name, JSON).
     pub(crate) saved: Vec<(String, String)>,
+    pub(crate) documents: Arc<Vec<DocumentRow>>,
     in_onedrive: bool,
     /// Held open so a second copy of the app cannot use the same folder.
     _claim: File,
@@ -81,6 +94,7 @@ impl Session {
             imports: Vec::new(),
             people: Vec::new(),
             saved: Vec::new(),
+            documents: Arc::default(),
             in_onedrive: folder::is_in_onedrive(dir),
             _claim: claim,
         };
@@ -93,7 +107,15 @@ impl Session {
         self.imports = self.store.imports()?;
         self.people = self.store.people()?;
         self.saved = self.store.saved_views()?;
+        self.documents = Arc::new(self.store.documents()?);
         self.has_sample = self.imports.iter().any(|i| i.kind == BatchKind::Sample);
+        Ok(())
+    }
+
+    /// Reads again only what the user added.
+    pub(crate) fn reload_extras(&mut self) -> Result<(), StorageError> {
+        self.documents = Arc::new(self.store.documents()?);
+        self.books.set_extras(self.store.extras()?);
         Ok(())
     }
 }
@@ -161,6 +183,7 @@ impl Dashboard {
             // Rules that cannot be read fall back to the standard ones.
             let rules = s.store.setting(RULES).ok().flatten();
             self.views.flags.rules = rules.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+            self.views.docs = Arc::clone(&s.documents);
             self.views.new_books(&s.books, &s.saved);
         }
     }
@@ -209,7 +232,7 @@ impl Dashboard {
             ui.ctx().request_repaint();
         }
         self.show_messages(ui);
-        let is_view = !matches!(self.page, Page::Imports | Page::People);
+        let is_view = !matches!(self.page, Page::Imports | Page::People | Page::Documents | Page::Fields);
         if is_view
             && let Stage::Ready(s) = &self.stage
             && !s.books.records.is_empty()
@@ -217,6 +240,7 @@ impl Dashboard {
             egui::Panel::top("filters").resizable(false).show(ui, |ui| self.views.show_bar(ui, &s.books));
         }
         let busy = self.job.is_some();
+        self.views.busy = busy;
         let (mut go, mut remove) = (None, false);
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -231,7 +255,16 @@ impl Dashboard {
                         self.run_imports(&action, &ctx);
                     }
                 }
+                Page::Documents => go = self.views.show_documents(ui, &s.books),
+                Page::Fields => go = self.views.show_fields(ui, &s.books),
+                Page::People => {
+                    if let Some(action) = self.people.show(ui, &s.people, busy) {
+                        self.run_people(&action);
+                    }
+                }
                 _ if s.books.records.is_empty() => self.show_empty(ui),
+                Page::Notes => go = self.views.show_notes(ui, &s.books),
+                Page::Counts => go = self.views.show_counts(ui, &s.books),
                 Page::Home => {
                     scrolled(ui, "Home", |ui| {
                         go = self.views.show_home(ui, &s.books);
@@ -258,6 +291,8 @@ impl Dashboard {
                         Page::Compare => "Compare",
                         Page::Pivot => "the pivot builder",
                         Page::Flags => "Flags",
+                        Page::Notes => "Notes",
+                        Page::Counts => "Transactions",
                         _ => "Home",
                     });
                     let (to, hidden) = self.views.show_table(ui, &s.books, back);
@@ -266,18 +301,13 @@ impl Dashboard {
                         self.unsaved.insert(COLUMNS, hidden);
                     }
                 }
-                Page::People => {
-                    if let Some(action) = self.people.show(ui, &s.people, busy) {
-                        self.run_people(&action);
-                    }
-                }
             }
         });
         if remove {
             self.remove_sample(&ctx);
         }
         if let Some(go) = go {
-            self.follow(go);
+            self.follow(go, &ctx);
             ui.ctx().request_repaint();
         }
     }
@@ -317,6 +347,10 @@ impl Dashboard {
                 (Page::Pivot, "Pivot builder"),
                 (Page::Flags, "Flags"),
                 (Page::Table, "Data table"),
+                (Page::Notes, "Notes"),
+                (Page::Counts, "Transactions"),
+                (Page::Documents, "Documents"),
+                (Page::Fields, "Own fields"),
                 (Page::Imports, "Imports"),
                 (Page::People, "Names"),
             ] {
@@ -335,7 +369,25 @@ impl Dashboard {
         action
     }
 
-    fn follow(&mut self, go: Go) {
+    fn follow(&mut self, go: Go, ctx: &egui::Context) {
+        let go = match go {
+            Go::Edit(edits) => return self.run_edits(edits),
+            Go::Attach(about) => {
+                self.ask = Some(Ask::Documents(about));
+                return;
+            }
+            Go::Document(id) => {
+                self.page = Page::Documents;
+                self.views.documents.focus = Some(id);
+                return;
+            }
+            Go::DeleteDocument(id) => return self.delete_document(id, ctx),
+            Go::UndoLoad(id) => return self.undo_load(id, ctx),
+            Go::SaveCopy(id) => return self.save_copy(id),
+            Go::OpenTable(id) => return self.open_table(id, ctx),
+            Go::Loader(action) => return self.run_loader(action, ctx),
+            go => go,
+        };
         let Stage::Ready(s) = &self.stage else { return };
         match go {
             Go::Records(..) | Go::Receipts(..) => {
@@ -344,7 +396,7 @@ impl Dashboard {
             }
             Go::Back => self.page = self.came_from.take().unwrap_or(Page::Home),
             Go::Flags => self.page = Page::Flags,
-            Go::Person(_) | Go::Site(_) => {}
+            _ => {}
         }
         self.views.go(go, &s.books);
     }
@@ -471,6 +523,22 @@ impl Dashboard {
             Ok(Done::Read(files)) => return self.open_wizard(*files),
             Ok(Done::Checked(c)) => return self.checked(c),
             Ok(Done::Compared(c)) => return self.compared(c),
+            Ok(Done::Table(l)) => {
+                self.page = Page::Documents;
+                self.views.documents.loader = Some(l);
+                return;
+            }
+            Ok(Done::Planned(c)) => {
+                if let Some(l) = &mut self.views.documents.loader {
+                    l.checked = Some(c);
+                }
+                return;
+            }
+            Ok(Done::Said(text)) => self.problem = Some(text).filter(|t| !t.is_empty()),
+            Ok(Done::Loaded) => {
+                self.views.documents.loader = None;
+                self.problem = Some("Saved. You can take these figures back on this page at any time.".to_owned());
+            }
             Ok(Done::Changed) => {}
             Ok(Done::Imported) => {
                 self.wizard = None;
@@ -486,6 +554,7 @@ impl Dashboard {
             self.problem = Some(e.to_string());
         }
         self.came_from = None;
+        self.views.docs = Arc::clone(&s.documents);
         self.views.new_books(&s.books, &s.saved);
     }
 

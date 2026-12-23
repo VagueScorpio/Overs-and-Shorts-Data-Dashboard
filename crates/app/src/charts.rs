@@ -85,6 +85,8 @@ pub enum Unit {
     Money,
     /// In hundredths of a percent.
     Percent,
+    /// In hundredths.
+    Rate,
 }
 
 pub struct Column {
@@ -139,6 +141,7 @@ fn number(value: i64, unit: Unit) -> String {
         Unit::Money => money(Cents(value)),
         Unit::Count => count(value.unsigned_abs()),
         Unit::Percent => format!("{}%", value as f64 / 100.0),
+        Unit::Rate => format!("{}", value as f64 / 100.0),
     }
 }
 

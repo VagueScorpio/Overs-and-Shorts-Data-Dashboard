@@ -128,6 +128,7 @@ impl Store {
             volumes: self.volumes()?,
             customs: self.fields()?,
             answers,
+            ..Extras::default()
         })
     }
 
@@ -479,28 +480,31 @@ impl Store {
         Ok(())
     }
 
+    fn pairs(&self, sql: &str) -> Result<Vec<(String, String)>> {
+        let mut q = self.db.prepare(sql)?;
+        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Compares a table with what is here, and changes nothing.
     pub fn plan_load(&self, rows: &[GivenRow]) -> Result<LoadPlan> {
         let extras = self.extras()?;
         let volumes: HashMap<_, _> = extras.volumes.iter().map(|v| ((v.site.as_str(), v.person, v.day), v)).collect();
+        let mut sites: HashMap<String, String> = HashMap::new();
+        let mut people: HashMap<(String, String), i64> = HashMap::new();
+        for (key, name) in self.pairs("SELECT key, name FROM site")? {
+            sites.insert(key, name);
+        }
+        let mut q =
+            self.db.prepare("SELECT s.key, a.key, a.person_id FROM attendant a JOIN site s ON s.id = a.site_id")?;
+        let mut found = q.query([])?;
+        while let Some(r) = found.next()? {
+            people.insert((r.get(0)?, r.get(1)?), r.get(2)?);
+        }
         let mut plan = LoadPlan::default();
         for row in rows {
-            let site = self
-                .db
-                .query_row("SELECT name FROM site WHERE key = ?1", [name_key(&row.site)], |r| r.get::<_, String>(0))
-                .optional()?;
-            let person = match &row.attendant {
-                Some(name) => self
-                    .db
-                    .query_row(
-                        "SELECT a.person_id FROM attendant a JOIN site s ON s.id = a.site_id
-                         WHERE s.key = ?1 AND a.key = ?2",
-                        [name_key(&row.site), name_key(name)],
-                        |r| r.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
+            let key = name_key(&row.site);
+            let site = sites.get(&key).cloned();
+            let person = row.attendant.as_ref().and_then(|name| people.get(&(key, name_key(name))).copied());
             let (Some(site), true) = (site, person.is_some() == row.attendant.is_some()) else {
                 plan.unknown.insert((row.site.clone(), row.attendant.clone()));
                 plan.skipped += row.values.len();

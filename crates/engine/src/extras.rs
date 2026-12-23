@@ -1,11 +1,11 @@
 //! What the user adds to the records: notes, facts about attendants,
 //! transaction counts and fields of their own.
 
-use crate::{Books, Cents, Field, Filter, Group, Record, Summary, View, share};
+use crate::{Books, Cents, Field, Filter, Group, Kind, Record, Summary, View, share};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -292,6 +292,17 @@ pub struct Extras {
     /// By name.
     pub customs: Vec<Custom>,
     pub answers: HashMap<i64, HashMap<Spot, Answer>>,
+    /// Who has a count on which days: first transactions, then dollars. Set by
+    /// [`Books::set_extras`].
+    pub counted: [HashSet<Spot>; 2],
+}
+
+/// Only records on days with a transaction count, or with a dollar volume.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Counted {
+    /// Only the attendant's own counts will do.
+    pub own: bool,
+    pub dollars: bool,
 }
 
 impl Extras {
@@ -332,6 +343,10 @@ pub struct Rates {
     pub dollars: Cents,
     /// Gross on the days that have a dollar volume.
     pub gross: Cents,
+    /// How many errors that gross comes from.
+    pub paid_errors: u64,
+    /// Attendants' errors are set against their own counts, not the site's.
+    pub own: bool,
 }
 
 impl Rates {
@@ -340,6 +355,8 @@ impl Rates {
         self.errors += o.errors;
         self.dollars += o.dollars;
         self.gross += o.gross;
+        self.paid_errors += o.paid_errors;
+        self.own |= o.own;
     }
     pub fn per_hundred(&self) -> Option<f64> {
         (self.transactions > 0).then(|| self.errors as f64 * 100.0 / self.transactions as f64)
@@ -347,11 +364,19 @@ impl Rates {
     pub fn dollar_share(&self) -> Option<f64> {
         share(self.gross, self.dollars)
     }
+    /// The errors behind the rate, or behind the share of dollar volume.
+    pub fn behind(&self, dollars: bool) -> Filter {
+        Filter { counted: Some(Counted { own: self.own, dollars }), ..Filter::kind(Kind::Errors) }
+    }
 }
 
 impl Books {
     /// Swaps in what the user added.
-    pub fn set_extras(&mut self, extras: Extras) {
+    pub fn set_extras(&mut self, mut extras: Extras) {
+        let days = |has: fn(&Volume) -> bool| -> HashSet<Spot> {
+            extras.volumes.iter().filter(|v| has(v)).map(|v| (v.person, v.site.clone(), Some(v.day))).collect()
+        };
+        extras.counted = [days(|v| v.transactions.is_some()), days(|v| v.dollars.is_some())];
         let mut texts: HashMap<(i64, &str, NaiveDate), Vec<&str>> = HashMap::new();
         for n in &extras.notes {
             if let (Some(p), Some(site), When::Day(day)) = (n.about.person, &n.about.site, n.about.when) {
@@ -362,6 +387,12 @@ impl Books {
             r.note = texts.get(&(r.person, r.site.as_str(), r.day)).map(|t| t.join(" | ")).unwrap_or_default();
         }
         self.extras = extras;
+    }
+
+    pub(crate) fn is_counted(&self, c: Counted, r: &Record) -> bool {
+        let has = &self.extras.counted[usize::from(c.dollars)];
+        has.contains(&(Some(r.person), r.site.clone(), Some(r.day)))
+            || !c.own && has.contains(&(None, r.site.clone(), Some(r.day)))
     }
 
     pub(crate) fn answered(
@@ -404,7 +435,7 @@ impl Books {
             }
         }
         for v in volumes() {
-            let mut r = Rates::default();
+            let mut r = Rates { own: by_person, ..Rates::default() };
             let used = |has: &HashMap<Place<'_>, BTreeSet<_>>| {
                 v.person.is_none() || !has.get(&(v.site.as_str(), v.day)).is_some_and(|who| who.contains(&None))
             };
@@ -428,7 +459,8 @@ impl Books {
             let (counted, paid) = (known(&has[0]), known(&has[1]));
             if counted || paid {
                 let gross = if paid { rec.amount.abs() } else { Cents::ZERO };
-                error(*i, Rates { errors: counted.into(), gross, ..Rates::default() });
+                let paid_errors = paid.into();
+                error(*i, Rates { errors: counted.into(), gross, paid_errors, own: by_person, ..Rates::default() });
             }
         }
     }

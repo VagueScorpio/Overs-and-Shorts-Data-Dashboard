@@ -6,19 +6,24 @@ use crate::job::Job;
 use crate::pages::{ImportsAction, PeopleAction};
 use crate::wizard::{Action, Checked, Step, Wizard, questions};
 use eframe::egui;
-use osd_import::{Book, Profile, ReadError, issues_to_json, read};
+use osd_engine::About;
+use osd_import::{ATTACHABLE, Book, Profile, ReadError, issues_to_json, read};
 use osd_storage::{BatchKind, Changes, FILE_NAME, Import, StorageError, Store};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A file dialog the window should open next.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum Ask {
     Folder,
     Spreadsheets,
     OpenProfile,
     ExportProfile,
+    /// Files to attach, and what to link them to.
+    Documents(Option<About>),
+    /// Where to write a copy of this document, and its name.
+    SaveCopy(i64, String),
 }
 
 const ENDINGS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
@@ -29,7 +34,7 @@ pub struct ReadFiles {
     before: Vec<(String, String)>,
 }
 
-fn text(e: impl std::fmt::Display) -> String {
+pub(crate) fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -86,6 +91,8 @@ impl Dashboard {
         }
         if self.job.is_some() {
             self.problem = Some("Please wait for the current work to finish, then drop the files again.".to_owned());
+        } else if self.takes_documents() {
+            self.attach_files(paths, None, ctx);
         } else if self.wizard.is_some() {
             self.problem = Some("Finish or close this import first, then drop the files again.".to_owned());
         } else {
@@ -112,6 +119,18 @@ impl Dashboard {
                     .add_filter("Spreadsheets", &ENDINGS)
                     .add_filter("All files", &["*"]);
                 self.import_files(dialog.pick_files().unwrap_or_default(), ctx);
+            }
+            Ask::Documents(about) => {
+                let dialog = dialog
+                    .set_title("Choose files to attach")
+                    .add_filter("PDF, Word, spreadsheet, CSV, text and pictures", &ATTACHABLE);
+                self.attach_files(dialog.pick_files().unwrap_or_default(), about, ctx);
+            }
+            Ask::SaveCopy(id, name) => {
+                let dialog = dialog.set_title("Save a copy").set_file_name(name).set_directory(folder::app_folder());
+                if let Some(path) = dialog.save_file() {
+                    self.write_copy(id, &path);
+                }
             }
             Ask::OpenProfile => {
                 if let Some(path) = profiles(dialog).pick_file() {
@@ -309,6 +328,7 @@ impl Dashboard {
             ),
             e => text(e),
         });
+        self.views.docs = Arc::clone(&s.documents);
         self.views.new_books(&s.books, &s.saved);
     }
 }

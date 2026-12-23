@@ -3,6 +3,10 @@
 mod charts;
 mod compare;
 mod dashboard;
+mod desk;
+mod documents;
+mod editing;
+mod fields;
 mod filters;
 mod flags;
 pub mod folder;
@@ -10,6 +14,7 @@ mod grid;
 mod importing;
 mod job;
 mod lens;
+mod log;
 mod look;
 mod pages;
 mod pivot;

@@ -4,7 +4,7 @@ use crate::look::count;
 use chrono::{Datelike, Months, NaiveDate};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, PopupCloseBehavior, Ui};
-use osd_engine::{Books, Cents, Filter, Kind};
+use osd_engine::{Books, Cents, Custom, FieldKind, Filter, Kind, Rule, Val, read_date};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// What there is to choose from.
@@ -15,6 +15,10 @@ pub struct Choices {
     pub people: Vec<(i64, String)>,
     pub years: BTreeSet<i32>,
     pub last: Option<NaiveDate>,
+    /// Who is known at which site.
+    homes: BTreeSet<(i64, String)>,
+    /// The user's own fields, each with the answers given so far.
+    pub fields: Vec<(Custom, BTreeSet<Val>)>,
 }
 
 impl Choices {
@@ -22,12 +26,24 @@ impl Choices {
         let mut people: BTreeMap<i64, (&str, &str)> = BTreeMap::new();
         let mut sites = BTreeSet::new();
         let mut years = BTreeSet::new();
+        let mut homes = BTreeSet::new();
+        let mut at = BTreeSet::new();
         for r in &books.records {
             people.entry(r.person).or_insert((&r.attendant, &r.site));
             sites.insert(r.site.as_str());
+            at.insert((r.person, r.site.as_str()));
             years.insert(r.day.year());
         }
         sites.extend(books.receipts.iter().map(|r| r.site.as_str()));
+        for v in &books.extras.volumes {
+            sites.insert(&v.site);
+            if let Some(p) = v.person {
+                people.entry(p).or_insert((&v.attendant, &v.site));
+                at.insert((p, v.site.as_str()));
+            }
+        }
+        homes.extend(at.into_iter().map(|(p, s)| (p, s.to_owned())));
+        let answers = |f: &Custom| books.extras.answers.get(&f.id).into_iter().flatten().map(|(_, a)| a.val.clone());
         let mut shared: HashMap<String, usize> = HashMap::new();
         for (name, _) in people.values() {
             *shared.entry(name.to_lowercase()).or_default() += 1;
@@ -45,7 +61,17 @@ impl Choices {
             people,
             years,
             last: books.records.iter().map(|r| r.day).max(),
+            homes,
+            fields: books.extras.customs.iter().map(|f| (f.clone(), answers(f).collect())).collect(),
         }
+    }
+
+    pub fn is_at(&self, person: i64, site: &str) -> bool {
+        self.homes.contains(&(person, site.to_owned()))
+    }
+
+    pub fn field(&self, id: i64) -> Option<&Custom> {
+        self.fields.iter().map(|(f, _)| f).find(|f| f.id == id)
     }
 
     pub fn person(&self, id: i64) -> Option<&str> {
@@ -61,6 +87,8 @@ pub struct FilterBar {
     least: String,
     most: String,
     find: String,
+    /// What was typed for the ends of a range, by field.
+    ends: BTreeMap<i64, [String; 2]>,
 }
 
 pub const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -80,7 +108,10 @@ impl FilterBar {
     pub fn set(&mut self, filter: Filter) {
         let day = |d: Option<NaiveDate>| d.map(typed_date).unwrap_or_default();
         let cents = |c: Option<Cents>| c.map(|c| c.to_string()).unwrap_or_default();
+        let end = |v: &Option<Val>| v.as_ref().map(Val::to_string).unwrap_or_default();
+        let ends = filter.fields.iter().map(|(id, r)| (*id, [end(&r.from), end(&r.to)])).collect();
         *self = FilterBar {
+            ends,
             from: day(filter.from),
             to: day(filter.to),
             least: cents(filter.least),
@@ -94,6 +125,7 @@ impl FilterBar {
     pub fn keep_known(&mut self, choices: &Choices) {
         self.filter.sites.retain(|s| choices.sites.contains(s));
         self.filter.people.retain(|p| choices.person(*p).is_some());
+        self.filter.fields.retain(|id, _| choices.field(*id).is_some());
     }
 
     /// Returns true if the filter changed.
@@ -158,7 +190,11 @@ impl FilterBar {
                 ui.radio_value(&mut self.filter.commented, None, "With or without comments");
                 ui.radio_value(&mut self.filter.commented, Some(true), "With a comment");
                 ui.radio_value(&mut self.filter.commented, Some(false), "Without a comment");
+                ui.weak("Notes you added count too.");
             });
+            if !choices.fields.is_empty() {
+                self.show_fields(ui, choices);
+            }
             if !self.filter.is_empty() && ui.button("Clear filters").clicked() {
                 self.clear();
             }
@@ -219,6 +255,46 @@ impl FilterBar {
         });
     }
 
+    fn show_fields(&mut self, ui: &mut Ui, choices: &Choices) {
+        let used: Vec<_> = self.filter.fields.iter().filter(|(_, r)| !r.is_empty()).collect();
+        let text = match used[..] {
+            [] => "Own fields: any".to_owned(),
+            [(id, r)] => format!("{}: {}", choices.field(*id).map_or("", |f| &f.name), rule_text(r)),
+            _ => format!("{} own fields", used.len()),
+        };
+        menu(ui, &text, |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for (f, answers) in &choices.fields {
+                    ui.push_id(f.id, |ui| self.show_field(ui, f, answers));
+                    ui.separator();
+                }
+            });
+        });
+    }
+
+    fn show_field(&mut self, ui: &mut Ui, f: &Custom, answers: &BTreeSet<Val>) {
+        let mut rule = self.filter.fields.remove(&f.id).unwrap_or_else(|| Rule::new(f.scope));
+        ui.strong(&f.name);
+        if matches!(f.kind, FieldKind::Number | FieldKind::Date) {
+            let ends = self.ends.entry(f.id).or_default();
+            let wanted = if f.kind == FieldKind::Date { "a date such as 3/14/2024" } else { "a number such as 2.5" };
+            let [from, to] = ends;
+            let read = |t: &str| Val::parse(f.kind, t);
+            text_limit(ui, "From", from, &mut rule.from, read, wanted);
+            text_limit(ui, "To", to, &mut rule.to, read, wanted);
+        } else {
+            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                for v in answers {
+                    tick(ui, &mut rule.among, v, &v.to_string());
+                }
+            });
+        }
+        ui.checkbox(&mut rule.blank, "Nothing filled in");
+        if !rule.is_empty() {
+            self.filter.fields.insert(f.id, rule);
+        }
+    }
+
     fn show_amounts(&mut self, ui: &mut Ui) {
         let text = match (self.filter.least, self.filter.most) {
             (None, None) => "Any amount".to_owned(),
@@ -243,13 +319,19 @@ fn typed_date(d: NaiveDate) -> String {
     d.format("%-m/%-d/%Y").to_string()
 }
 
-/// `3/14/2024` or `2024-03-14`. Two-digit years are refused, not guessed.
-pub fn read_date(text: &str) -> Option<NaiveDate> {
-    let t = text.trim();
-    ["%m/%d/%Y", "%Y-%m-%d"]
-        .iter()
-        .find_map(|f| NaiveDate::parse_from_str(t, f).ok())
-        .filter(|d| (1900..=2999).contains(&d.year()))
+fn rule_text(r: &Rule) -> String {
+    let end = |v: &Option<Val>| v.as_ref().map(Val::to_string);
+    let mut parts: Vec<String> = r.among.iter().map(Val::to_string).collect();
+    match (end(&r.from), end(&r.to)) {
+        (Some(a), Some(b)) => parts.push(format!("{a} to {b}")),
+        (Some(a), None) => parts.push(format!("{a} or more")),
+        (None, Some(b)) => parts.push(format!("up to {b}")),
+        (None, None) => {}
+    }
+    if r.blank {
+        parts.push("not filled in".to_owned());
+    }
+    if parts.len() > 2 { format!("{} choices", parts.len()) } else { parts.join(" or ") }
 }
 
 pub fn text_limit<T>(
@@ -299,21 +381,5 @@ fn tick<T: Ord + Clone>(ui: &mut Ui, set: &mut BTreeSet<T>, item: &T, name: &str
 fn none_button<T>(ui: &mut Ui, name: &str, set: &mut BTreeSet<T>) {
     if ui.add_enabled(!set.is_empty(), egui::Button::new(name)).clicked() {
         set.clear();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typed_dates() {
-        let d = NaiveDate::from_ymd_opt(2024, 3, 4);
-        for t in ["3/4/2024", " 03/04/2024 ", "2024-03-04", "2024-3-4"] {
-            assert_eq!(read_date(t), d, "{t}");
-        }
-        for t in ["", "3/4/24", "3/4", "13/1/2024", "2/30/2024", "March 4", "2024"] {
-            assert_eq!(read_date(t), None, "{t}");
-        }
     }
 }

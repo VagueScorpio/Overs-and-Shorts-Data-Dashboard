@@ -80,6 +80,9 @@ impl Flags {
 
     pub fn refresh(&mut self, view: &View) {
         self.shown = self.in_view(view);
+    }
+
+    pub fn jump_to_top(&mut self) {
         self.grid.jump_to_top();
     }
 

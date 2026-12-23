@@ -204,6 +204,11 @@ fn own_fields_group_a_pivot() {
             for (j, col) in p.cols.iter().enumerate() {
                 let seen = b.view(&[&row.group.filter(), &col.group.filter()]);
                 assert_eq!(b.summary(&seen), p.cell(i, j).copied().unwrap_or(b.summary(&seen)), "{r:?} by {c:?}");
+                let rates = b.summary(&seen).rates;
+                for (dollars, n) in [(false, rates.errors), (true, rates.paid_errors)] {
+                    let behind = b.view(&[&row.group.filter(), &col.group.filter(), &rates.behind(dollars)]);
+                    assert!(n == behind.records.len() as u64 || rates == Default::default(), "{r:?} by {c:?}");
+                }
             }
         }
     }
@@ -224,4 +229,15 @@ fn typed_values() {
     assert_eq!(Val::parse(FieldKind::YesNo, "maybe"), None);
     assert_eq!(Val::parse(FieldKind::Date, "3/9/2024"), Some(Val::Date(d(9))));
     assert_eq!(Val::parse(FieldKind::Date, "3/9/24"), None);
+}
+
+#[test]
+fn typed_dates() {
+    let day = NaiveDate::from_ymd_opt(2024, 3, 4);
+    for t in ["3/4/2024", " 03/04/2024 ", "2024-03-04", "2024-3-4"] {
+        assert_eq!(osd_engine::read_date(t), day, "{t}");
+    }
+    for t in ["", "3/4/24", "3/4", "13/1/2024", "2/30/2024", "March 4", "2024"] {
+        assert_eq!(osd_engine::read_date(t), None, "{t}");
+    }
 }

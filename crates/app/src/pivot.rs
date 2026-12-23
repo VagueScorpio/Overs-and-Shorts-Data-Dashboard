@@ -1,8 +1,10 @@
 //! The pivot builder: the user picks rows, columns, a measure and a look.
 
 use crate::charts::{Column, Columns, Ink, Unit};
+use crate::desk::scope_help;
 use crate::filters::{Choices, WEEKDAYS, menu};
 use crate::lens::{quarters, told};
+use crate::log::{OF_VOLUME, PER_HUNDRED, rate_text};
 use crate::look::{amount_color, count, marks, percent, scrolled};
 use crate::views::{ENOUGH, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use eframe::egui::{self, Align2, Rect, Sense, Ui, pos2, vec2};
@@ -23,7 +25,7 @@ const FIELDS: [(Field, &str, &str); 10] = [
     (Field::Kind, "Over or short", ""),
 ];
 
-const MEASURES: [(Measure, &str, &str); 14] = [
+const MEASURES: [(Measure, &str, &str); 16] = [
     (Measure::Errors, "Errors", ERRORS),
     (Measure::OverDays, "Over days", "Attendant days that came out over."),
     (Measure::ShortDays, "Short days", "Attendant days that came out short."),
@@ -38,6 +40,8 @@ const MEASURES: [(Measure, &str, &str); 14] = [
     (Measure::LargestShort, "Largest short", "The biggest single short."),
     (Measure::ShareOfErrors, "% of errors", "Errors as a share of all errors in view."),
     (Measure::ShareOfGross, "% of gross", "Gross as a share of the gross of everything in view."),
+    (Measure::PerHundred, "Errors per 100 transactions", PER_HUNDRED),
+    (Measure::ShareOfVolume, "% of dollar volume", OF_VOLUME),
 ];
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,8 +91,29 @@ fn is_time(f: Field) -> bool {
     matches!(f, Field::Year | Field::Month | Field::Week | Field::Day)
 }
 
-fn field_name(f: Field) -> &'static str {
-    FIELDS.iter().find(|(x, ..)| *x == f).map_or("", |(_, name, _)| name)
+fn field_name(f: Field, choices: &Choices) -> &str {
+    match f {
+        Field::Custom(id) => choices.field(id).map_or("", |f| &f.name),
+        _ => FIELDS.iter().find(|(x, ..)| *x == f).map_or("", |(_, name, _)| name),
+    }
+}
+
+/// Every field there is, the user's own last.
+fn fields(choices: &Choices) -> impl Iterator<Item = (Field, &str, &'static str)> {
+    let own = choices.fields.iter().map(|(f, _)| (Field::Custom(f.id), f.name.as_str(), scope_help(f.scope)));
+    FIELDS.into_iter().chain(own)
+}
+
+impl Picks {
+    /// Drops fields that were deleted, and returns false if there were any.
+    pub fn keep_known(&mut self, books: &Books) -> bool {
+        let known = |f: Field| !matches!(f, Field::Custom(id) if books.extras.custom(id).is_none());
+        if known(self.rows) && self.cols.is_none_or(known) {
+            return true;
+        }
+        *self = Picks::default();
+        false
+    }
 }
 
 fn measure_name(m: Measure) -> &'static str {
@@ -122,19 +147,22 @@ fn group_name(g: &Group, short: bool, choices: &Choices) -> String {
         Group::Over => "Over".to_owned(),
         Group::Short => "Short".to_owned(),
         Group::Clean => "No error".to_owned(),
+        Group::Custom { val: Some(v), .. } => v.to_string(),
+        Group::Custom { val: None, .. } => "Not filled in".to_owned(),
     }
 }
 
 /// The text for a cell, its amount if it is money, and whether it is a number.
 fn written(m: Measure, s: Option<&Summary>, whole: &Summary) -> (String, Cents, bool) {
     let Some(s) = s else { return ("—".to_owned(), Cents::ZERO, false) };
-    let few = m.is_average() && (1..ENOUGH).contains(&m.sample(s));
+    let few = m.needs_enough() && m.sample(s) < ENOUGH;
     match m.of(s, whole) {
+        Value::Rate(None) | Value::Share(None) => ("—".to_owned(), Cents::ZERO, false),
+        Value::Money(None) => ("None".to_owned(), Cents::ZERO, false),
         _ if few => ("Not enough data".to_owned(), Cents::ZERO, false),
         Value::Count(n) => (count(n), Cents::ZERO, true),
         Value::Money(Some(c)) => (c.to_string(), c, true),
-        Value::Money(None) => ("None".to_owned(), Cents::ZERO, false),
-        Value::Share(None) => ("—".to_owned(), Cents::ZERO, false),
+        Value::Rate(rate) => (rate_text(rate), Cents::ZERO, true),
         Value::Share(share) => (percent(share), Cents::ZERO, true),
     }
 }
@@ -147,12 +175,13 @@ fn size(m: Measure, s: Option<&Summary>, whole: &Summary) -> Option<i64> {
         Value::Count(n) => i64::try_from(n).ok(),
         Value::Money(c) => c.map(|c| c.0),
         Value::Share(share) => share.map(|p| (p * 10_000.0).round() as i64),
+        Value::Rate(rate) => rate.map(|r| (r * 100.0).round() as i64),
     }
 }
 
 impl PivotPage {
     pub fn show(&mut self, ui: &mut Ui, books: &Books, view: &View, choices: &Choices, version: u64) -> Option<Go> {
-        self.choose(ui);
+        self.choose(ui, choices);
         let p = self.picks;
         let wanted = (version, p.rows, p.cols);
         if self.made_for != Some(wanted) {
@@ -168,6 +197,12 @@ impl PivotPage {
             ui.label(format!("Not enough data. A share needs at least {ENOUGH} errors in view."));
             return None;
         }
+        let volume = matches!(p.measure, Measure::PerHundred | Measure::ShareOfVolume);
+        if volume && self.pivot.whole.rates == Default::default() {
+            ui.add_space(16.0);
+            ui.label("No comparison data available. Add transactions on the Transactions page first.");
+            return None;
+        }
         let note = match p.look {
             Look::Table => {
                 "Point at a number for the errors behind it, and click it for the records. A dash means no records."
@@ -179,7 +214,7 @@ impl PivotPage {
                 "Point at the chart for the figures, and click it for the records. Stripes mean no records."
             }
         };
-        ui.weak(note);
+        ui.weak(if volume { note.replace("no records.", "no counts.") } else { note.to_owned() });
         ui.add_space(4.0);
         match p.look {
             Look::Table | Look::Shaded => self.table(ui, choices),
@@ -187,12 +222,12 @@ impl PivotPage {
         }
     }
 
-    fn choose(&mut self, ui: &mut Ui) {
+    fn choose(&mut self, ui: &mut Ui, choices: &Choices) {
         let p = &mut self.picks;
         let before = *p;
         ui.horizontal_wrapped(|ui| {
-            menu(ui, &format!("Rows: {}", field_name(p.rows)), |ui| {
-                for (f, name, help) in FIELDS {
+            menu(ui, &format!("Rows: {}", field_name(p.rows, choices)), |ui| {
+                for (f, name, help) in fields(choices) {
                     if ui.radio(p.rows == f, name).on_hover_text(help).clicked() {
                         // Picking what the columns already show swaps the two.
                         if p.cols == Some(f) {
@@ -202,9 +237,9 @@ impl PivotPage {
                     }
                 }
             });
-            menu(ui, &format!("Columns: {}", p.cols.map_or("none", field_name)), |ui| {
+            menu(ui, &format!("Columns: {}", p.cols.map_or("none", |c| field_name(c, choices))), |ui| {
                 ui.radio_value(&mut p.cols, None, "No columns");
-                for (f, name, help) in FIELDS {
+                for (f, name, help) in fields(choices) {
                     if ui.radio(p.cols == Some(f), name).on_hover_text(help).clicked() {
                         if p.rows == f {
                             p.rows =
@@ -286,7 +321,7 @@ impl PivotPage {
             .collect();
         let font = egui::TextStyle::Body.resolve(ui.style());
         let wide = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::BLACK).size().x;
-        let least = if measure.is_average() { wide("Not enough data") } else { 72.0 };
+        let least = if measure.needs_enough() { wide("Not enough data") } else { 72.0 };
         let width = heads.iter().map(|h| wide(h) + 14.0).fold(least, f32::max) + 16.0;
         // Shorts end in a parenthesis. Other numbers get the same room.
         let bracket = wide(")");
@@ -411,7 +446,7 @@ impl PivotPage {
             }
             let strong = ui.visuals().strong_text_color();
             let at = |line: f32| pos2(seen.min.x + 4.0, seen.min.y + ROW * (line + 0.5));
-            paint.text(at(0.0), Align2::LEFT_CENTER, field_name(self.picks.rows), font.clone(), strong);
+            paint.text(at(0.0), Align2::LEFT_CENTER, field_name(self.picks.rows, choices), font.clone(), strong);
             paint.text(at(1.0), Align2::LEFT_CENTER, "Total", font.clone(), strong);
             paint.hline(seen.x_range(), top, egui::Stroke::new(1.0, ink.axis));
             let headings = Rect::from_min_max(pos2(left, seen.min.y), pos2(seen.max.x, seen.min.y + ROW));
@@ -475,6 +510,7 @@ impl PivotPage {
             Value::Count(_) => Unit::Count,
             Value::Money(_) => Unit::Money,
             Value::Share(_) => Unit::Percent,
+            Value::Rate(_) => Unit::Rate,
         };
         let signed = matches!(measure, Measure::Net | Measure::Overs | Measure::Shorts | Measure::AverageOver)
             || matches!(measure, Measure::AverageShort | Measure::LargestOver | Measure::LargestShort);
@@ -502,7 +538,7 @@ impl PivotPage {
             let title = col.map(|c| group_name(&self.pivot.cols[c].group, false, choices));
             let heading = match &title {
                 Some(t) => format!("{t}: {}", measure_name(measure).to_lowercase()),
-                None => format!("{} by {}", measure_name(measure), field_name(rows).to_lowercase()),
+                None => format!("{} by {}", measure_name(measure), field_name(rows, choices).to_lowercase()),
             };
             ui.add_space(8.0);
             ui.strong(&heading);

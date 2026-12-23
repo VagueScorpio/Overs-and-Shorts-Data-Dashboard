@@ -161,6 +161,7 @@ impl Measure {
             Measure::OverDays | Measure::Overs | Measure::AverageOver | Measure::LargestOver => s.over_days,
             Measure::ShortDays | Measure::Shorts | Measure::AverageShort | Measure::LargestShort => s.short_days,
             Measure::PerHundred => s.rates.errors,
+            Measure::ShareOfVolume => s.rates.paid_errors,
             _ => s.errors(),
         }
     }
@@ -188,6 +189,8 @@ impl Measure {
             Measure::ShortDays | Measure::Shorts | Measure::AverageShort => Filter::kind(Kind::Shorts),
             Measure::LargestOver => exactly(Kind::Overs, s.largest_over),
             Measure::LargestShort => exactly(Kind::Shorts, s.largest_short),
+            Measure::PerHundred => s.rates.behind(false),
+            Measure::ShareOfVolume => s.rates.behind(true),
             _ => Filter::kind(Kind::Errors),
         }
     }

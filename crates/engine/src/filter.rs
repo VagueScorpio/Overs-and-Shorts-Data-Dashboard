@@ -1,6 +1,6 @@
 //! Filters. Every page looks at the data through the same filter.
 
-use crate::{Books, Cents, Receipt, Record, Remark, Rule, Scope};
+use crate::{Books, Cents, Counted, Receipt, Record, Remark, Rule, Scope};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +50,8 @@ pub struct Filter {
     pub commented: Option<bool>,
     /// Rules for the user's own fields, by [`crate::Custom::id`].
     pub fields: BTreeMap<i64, Rule>,
+    /// Set when a rate is opened.
+    pub counted: Option<Counted>,
 }
 
 impl Filter {
@@ -79,6 +81,13 @@ impl Filter {
         self.fields.iter().filter(move |(_, r)| r.scope == scope && !r.is_empty())
     }
 
+    /// The same filter without any choice of attendant.
+    pub fn for_everyone(&self) -> Filter {
+        let mut all = Filter { people: BTreeSet::new(), ..self.clone() };
+        all.fields.retain(|_, r| r.scope != Scope::Attendant);
+        all
+    }
+
     /// True if it can leave out some attendants.
     pub fn picks_people(&self) -> bool {
         !self.people.is_empty() || self.rules(Scope::Attendant).next().is_some()
@@ -90,6 +99,7 @@ impl Filter {
             || self.least.is_some()
             || self.most.is_some()
             || self.commented.is_some()
+            || self.counted.is_some()
             || self.rules(Scope::Record).next().is_some()
     }
 
@@ -139,6 +149,7 @@ impl Filter {
             && self.most.is_none_or(|c| r.amount.abs() <= c)
             && self.commented.is_none_or(|c| c != (r.comment.is_empty() && r.note.is_empty()))
             && self.rules(Scope::Record).all(|rule| b.answered(rule, Some(r.person), &r.site, Some(r.day)))
+            && self.counted.is_none_or(|c| b.is_counted(c, r))
     }
 
     /// Receipts belong to a site, so only the site and day matter.

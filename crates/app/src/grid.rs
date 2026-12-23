@@ -1,5 +1,6 @@
 //! A table that sorts, scrolls and stays quick at any length.
 
+use crate::log::rate_text;
 use crate::look::{amount_color, count, percent};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Align, Color32, Key, Layout, Sense, Ui, UiBuilder};
@@ -16,6 +17,10 @@ pub enum Cell<'a> {
     Money(Cents),
     Count(u64),
     Share(Option<f64>),
+    /// So many per hundred.
+    Rate(Option<f64>),
+    /// Too few errors to say.
+    Few,
 }
 
 /// What a cell sorts by. Empty ones go last either way.
@@ -34,8 +39,8 @@ impl Cell<'_> {
             Cell::Day(d) | Cell::Dated(d, _) => SortKey::Number(d.num_days_from_ce().into()),
             Cell::Money(c) => SortKey::Number(c.0),
             Cell::Count(n) => SortKey::Number(*n as i64),
-            Cell::Share(None) => SortKey::Empty,
-            Cell::Share(Some(s)) => SortKey::Number((s * 1e9) as i64),
+            Cell::Share(None) | Cell::Rate(None) | Cell::Few => SortKey::Empty,
+            Cell::Share(Some(s)) | Cell::Rate(Some(s)) => SortKey::Number((s * 1e9) as i64),
         }
     }
 }
@@ -281,6 +286,8 @@ fn text_of(cell: &Cell<'_>) -> String {
         Cell::Money(c) => c.to_string(),
         Cell::Count(n) => count(*n),
         Cell::Share(s) => percent(*s),
+        Cell::Rate(r) => rate_text(*r),
+        Cell::Few => "Not enough data".to_owned(),
     }
 }
 

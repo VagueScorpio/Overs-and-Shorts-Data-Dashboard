@@ -3,22 +3,28 @@
 
 use crate::compare::Compare;
 use crate::dashboard::Page;
+use crate::desk::{Around, Desk, Edit, FigureForm, NoteForm};
+use crate::documents::{DocumentsPage, LoaderAction, linked};
+use crate::fields::{FieldsPage, InfoForm};
 use crate::filters::{Choices, FilterBar};
 use crate::flags::Flags;
 use crate::grid::{Cell, Col, Grid};
 use crate::lens::{self, Lens};
+use crate::log::{CountsPage, NotesPage, OF_VOLUME, PER_HUNDRED, notes_tab, rate_cell, rate_text, volume_cell};
 use crate::look::{amount_color, count, percent, scrolled};
 use crate::pivot::PivotPage;
 use crate::saved::{self, Drill, Saved, Shelf};
 use chrono::NaiveDate;
 use eframe::egui::{self, RichText, Sense, Ui};
 use osd_engine::{
-    Books, Cents, CommentKind, Filter, Kind, Period, PeriodLine, PersonLine, SiteLine, Streak, Streaks, Summary,
-    Takings, View,
+    About, Books, Cents, CommentKind, Filter, Kind, Period, PeriodLine, PersonLine, SiteLine, Streak, Streaks, Summary,
+    Takings, View, When,
 };
+use osd_storage::DocumentRow;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Where a click leads.
 pub enum Go {
@@ -31,6 +37,18 @@ pub enum Go {
     Flags,
     /// Back from the records to the page they were opened from.
     Back,
+    /// Changes to save.
+    Edit(Vec<Edit>),
+    /// Choose files to attach, and what to link them to.
+    Attach(Option<About>),
+    /// Show this document.
+    Document(i64),
+    DeleteDocument(i64),
+    SaveCopy(i64),
+    /// Read figures from the table in this document.
+    OpenTable(i64),
+    UndoLoad(i64),
+    Loader(LoaderAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +64,12 @@ impl Subject {
             Subject::Site(name) => Filter::site(name),
         }
     }
+    fn about(&self) -> About {
+        match self {
+            Subject::Person(id) => About::person(*id),
+            Subject::Site(name) => About::site(name),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,9 +82,12 @@ pub enum Tab {
     Months,
     Years,
     Comments,
+    Notes,
+    Info,
+    Documents,
 }
 
-const TABS: [(Tab, &str); 10] = [
+const TABS: [(Tab, &str); 13] = [
     (Tab::Summary, "Summary"),
     (Tab::Lens(lens::Page::Trends), "Trends"),
     (Tab::Lens(lens::Page::Calendar), "Calendar"),
@@ -71,6 +98,9 @@ const TABS: [(Tab, &str); 10] = [
     (Tab::Months, "Months"),
     (Tab::Years, "Years"),
     (Tab::Comments, "Comments"),
+    (Tab::Notes, "Notes"),
+    (Tab::Info, "Info"),
+    (Tab::Documents, "Documents"),
 ];
 
 /// One attendant or one site, worked out for the filter in use.
@@ -124,59 +154,117 @@ pub struct Views {
     periods_grid: Grid,
     remarks_grid: Grid,
     flags_grid: Grid,
+    /// Attached files. The dashboard fills these in.
+    pub docs: Arc<Vec<DocumentRow>>,
+    /// Something is using the database.
+    pub busy: bool,
+    desk: Desk,
+    notes: NotesPage,
+    counts: CountsPage,
+    own_fields: FieldsPage,
+    pub documents: DocumentsPage,
+    tab_notes: NoteForm,
+    tab_figures: FigureForm,
+    info: InfoForm,
 }
 
 impl Views {
     /// Call when the data changed.
     pub fn new_books(&mut self, books: &Books, saved: &[(String, String)]) {
-        self.choices = Choices::of(books);
-        self.shelf.list = saved::read(saved, books);
         self.flags.new_books(books);
-        self.bar.keep_known(&self.choices);
-        self.person = self.person.filter(|p| self.choices.person(*p).is_some());
-        self.site = self.site.take().filter(|s| self.choices.sites.contains(s));
-        self.compare.new_books(&self.choices, &self.shelf.list);
+        self.keep_known(books, saved);
+        self.forms_saved();
+        self.desk.close();
         self.drill = None;
         self.refresh(books);
     }
 
+    /// Call when only what the user added changed. Tables stay where they are.
+    pub fn edited(&mut self, books: &Books, saved: &[(String, String)], docs: Arc<Vec<DocumentRow>>, done: bool) {
+        self.docs = docs;
+        self.keep_known(books, saved);
+        let gone = |f: &Filter| f.fields.keys().any(|id| self.choices.field(*id).is_none());
+        if self.drill.as_ref().is_some_and(|d| d.filters.iter().any(gone)) {
+            self.drill = None;
+        }
+        if done {
+            self.forms_saved();
+        }
+        self.work_out_all(books);
+    }
+
+    fn forms_saved(&mut self) {
+        self.desk.saved();
+        self.notes.saved();
+        self.counts.saved();
+        self.own_fields.saved();
+        self.documents.saved();
+        self.tab_notes.saved();
+        self.tab_figures.saved();
+        self.info.saved();
+    }
+
+    /// Finds what there is to choose from, and lets go of what is gone.
+    fn keep_known(&mut self, books: &Books, saved: &[(String, String)]) {
+        self.choices = Choices::of(books);
+        self.shelf.list = saved::read(saved, books);
+        self.pivot.picks.keep_known(books);
+        self.bar.keep_known(&self.choices);
+        self.person = self.person.filter(|p| self.choices.person(*p).is_some());
+        self.site = self.site.take().filter(|s| self.choices.sites.contains(s));
+        self.compare.new_books(&self.choices, &self.shelf.list);
+    }
+
     /// Works everything out again for the filter in use.
     fn refresh(&mut self, books: &Books) {
+        self.work_out_all(books);
+        self.chosen.jump_to_top();
+        self.flags.jump_to_top();
+        self.records_grid.jump_to_top();
+        self.receipts_grid.jump_to_top();
+    }
+
+    fn work_out_all(&mut self, books: &Books) {
         self.version += 1;
         let filter = &self.bar.filter;
         self.view = books.view(&[filter]);
         self.sum = books.summary(&self.view);
-        let everyone = books.view(&[&Filter { people: BTreeSet::new(), ..filter.clone() }]);
+        let everyone = books.view(&[&filter.for_everyone()]);
         self.people = books.people(&self.view, &everyone);
         self.sites = books.sites(&self.view);
         self.flags.refresh(&self.view);
         self.lens = Lens::new(books, self.view.clone(), Filter::default(), String::new());
-        self.chosen.jump_to_top();
         self.profile = None;
-        self.list(books);
+        self.work_out_list(books);
     }
 
     fn list(&mut self, books: &Books) {
+        self.work_out_list(books);
+        self.records_grid.jump_to_top();
+        self.receipts_grid.jump_to_top();
+    }
+
+    fn work_out_list(&mut self, books: &Books) {
         self.version += 1;
         self.listed = match &self.drill {
             Some(d) => books.view(&std::iter::once(&self.bar.filter).chain(&d.filters).collect::<Vec<_>>()),
             None => self.view.clone(),
         };
         self.listed_sum = books.summary(&self.listed);
-        self.records_grid.jump_to_top();
-        self.receipts_grid.jump_to_top();
     }
 
     /// Call when the user picks a page from the sidebar.
     pub fn leave(&mut self, books: &Books) {
         (self.person, self.site, self.profile) = (None, None, None);
         self.receipts = false;
+        self.desk.close();
         if self.drill.take().is_some() {
             self.list(books);
         }
     }
 
     pub fn go(&mut self, go: Go, books: &Books) {
+        self.desk.close();
         match go {
             Go::Records(title, filters) => {
                 self.receipts = false;
@@ -190,18 +278,22 @@ impl Views {
             }
             Go::Person(id) => self.open(Some(id), None),
             Go::Site(name) => self.open(None, Some(name)),
-            Go::Flags => {}
             Go::Back => {
                 self.receipts = false;
                 self.drill = None;
                 self.list(books);
             }
+            _ => {}
         }
     }
 
     fn open(&mut self, person: Option<i64>, site: Option<String>) {
         (self.person, self.site, self.profile) = (person, site, None);
         self.tab = Tab::Summary;
+        let about = person.map(About::person).or(self.site.as_deref().map(About::site)).unwrap_or_default();
+        self.tab_notes = NoteForm::about(&about);
+        self.tab_figures.saved();
+        self.info.saved();
         self.periods_grid.jump_to_top();
         self.remarks_grid.jump_to_top();
         self.flags_grid.jump_to_top();
@@ -293,7 +385,9 @@ impl Views {
         }
         ui.add_space(12.0);
         let mut go = None;
-        cards(ui, "home", totals(&self.sum), "", &Filter::default(), &mut go);
+        let mut list = totals(&self.sum);
+        list.extend(rate_cards(&self.sum));
+        cards(ui, "home", list, "", &Filter::default(), &mut go);
         ui.add_space(20.0);
         ui.label(format!(
             "From {} attendant records, {} site days and {} comments, for {} attendants at {} sites.",
@@ -303,6 +397,9 @@ impl Views {
             count(self.people.len() as u64),
             count(self.sites.len() as u64),
         ));
+        if !self.view.notes.is_empty() {
+            ui.label(format!("Notes you added about them: {}.", count(self.view.notes.len() as u64)));
+        }
         ui.add_space(16.0);
         let go = go.or(self.flags.show_newest(ui, &self.choices));
         ui.add_space(12.0);
@@ -334,6 +431,26 @@ impl Views {
         self.pivot.show(ui, books, &self.view, &self.choices, self.version)
     }
 
+    pub fn show_notes(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
+        self.notes.show(ui, a, &self.view, self.version)
+    }
+
+    pub fn show_counts(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
+        self.counts.show(ui, a, &self.view, self.version)
+    }
+
+    pub fn show_documents(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
+        self.documents.show(ui, a)
+    }
+
+    pub fn show_fields(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
+        self.own_fields.show(ui, a)
+    }
+
     /// Returns where to go, and true if the user changed the rules.
     pub fn show_flags(&mut self, ui: &mut Ui, books: &Books) -> (Option<Go>, bool) {
         ui.add_space(8.0);
@@ -362,7 +479,7 @@ impl Views {
         if self.nothing(ui, books) {
             return None;
         }
-        const COLS: [Col; 10] = [
+        let mut cols = vec![
             Col::text("Attendant", 146.0, ""),
             Col::text("Site", 100.0, "Every site with a record for them."),
             Col::number("Errors", 62.0, ERRORS),
@@ -375,8 +492,9 @@ impl Views {
             Col::number("Dollar share", 96.0, SHARE_DOLLARS),
         ];
         let rows = &self.people;
+        add_rate_cols(&mut cols, rows.iter().map(|p| &p.sum));
         let clicked =
-            self.people_grid.show(ui, self.version, &COLS, rows.len(), Some("Open this attendant"), |r, col| {
+            self.people_grid.show(ui, self.version, &cols, rows.len(), Some("Open this attendant"), |r, col| {
                 let p = &rows[r];
                 match col {
                     "Attendant" => Cell::Text((&p.name).into()),
@@ -388,7 +506,8 @@ impl Views {
                     "Gross" => Cell::Money(p.sum.gross()),
                     "Largest short" => p.sum.largest_short.map_or(Cell::Text("".into()), Cell::Money),
                     "Error share" => Cell::Share(p.error_share()),
-                    _ => Cell::Share(p.dollar_share()),
+                    "Dollar share" => Cell::Share(p.dollar_share()),
+                    _ => rates_cell(&p.sum, col),
                 }
             });
         clicked.map(|r| Go::Person(rows[r].person))
@@ -406,7 +525,7 @@ impl Views {
         if self.nothing(ui, books) {
             return None;
         }
-        const COLS: [Col; 9] = [
+        let mut cols = vec![
             Col::text("Site", 130.0, ""),
             Col::number("Attendants", 94.0, "How many have a record here."),
             Col::number("Errors", 62.0, ERRORS),
@@ -418,7 +537,8 @@ impl Views {
             Col::number("% of receipts", 100.0, ERROR_SHARE),
         ];
         let rows = &self.sites;
-        let clicked = self.sites_grid.show(ui, self.version, &COLS, rows.len(), Some("Open this site"), |r, col| {
+        add_rate_cols(&mut cols, rows.iter().map(|s| &s.sum));
+        let clicked = self.sites_grid.show(ui, self.version, &cols, rows.len(), Some("Open this site"), |r, col| {
             let s = &rows[r];
             match col {
                 "Site" => Cell::Text((&s.site).into()),
@@ -426,6 +546,7 @@ impl Views {
                 "Errors" => Cell::Count(s.sum.errors()),
                 "Net" => Cell::Money(s.sum.net()),
                 "Gross" => Cell::Money(s.sum.gross()),
+                "Per 100" | "% of volume" => rates_cell(&s.sum, col),
                 _ => takings_cell(&s.takings, col),
             }
         });
@@ -499,6 +620,8 @@ impl Views {
             for (tab, name) in TABS {
                 let name = match tab {
                     Tab::Comments => format!("{name} ({})", count(p.view.remarks.len() as u64)),
+                    Tab::Notes => format!("{name} ({})", count(p.view.notes.len() as u64)),
+                    Tab::Documents => format!("{name} ({})", count(self.links_to(&p.subject.about()) as u64)),
                     Tab::Flags => format!("{name} ({})", count(p.flags.len() as u64)),
                     _ => name.to_owned(),
                 };
@@ -511,12 +634,18 @@ impl Views {
             }
         });
         ui.separator();
+        let own = matches!(self.tab, Tab::Notes | Tab::Info | Tab::Documents);
         let whole_days = is_site && !self.bar.filter.splits_days();
-        if p.view.records.is_empty() && p.view.remarks.is_empty() && !(whole_days && !p.view.receipts.is_empty()) {
+        if !own
+            && p.view.records.is_empty()
+            && p.view.remarks.is_empty()
+            && !(whole_days && !p.view.receipts.is_empty())
+        {
             ui.add_space(16.0);
             ui.label("No records match these filters.");
             return None;
         }
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
         match self.tab {
             Tab::Summary => {
                 let one_sided = matches!(self.bar.filter.kind, Kind::Overs | Kind::Shorts);
@@ -540,7 +669,23 @@ impl Views {
                 }
                 None
             }
+            Tab::Notes => notes_tab(ui, &mut self.tab_notes, a, &p.view),
+            Tab::Documents => scrolled(ui, "Documents tab", |ui| linked(ui, a, &p.subject.about())),
+            Tab::Info => scrolled(ui, "Info tab", |ui| {
+                let mut edits = Vec::new();
+                if let Subject::Person(id) = &p.subject {
+                    edits.extend(self.info.show(ui, a, *id));
+                    ui.separator();
+                }
+                ui.strong("Own fields");
+                edits.extend(self.tab_figures.show(ui, a, &p.subject.about()));
+                (!edits.is_empty()).then_some(Go::Edit(edits))
+            }),
         }
+    }
+
+    fn links_to(&self, about: &About) -> usize {
+        self.docs.iter().filter(|d| d.links.iter().any(|(_, l)| l == about)).count()
     }
 
     fn show_periods(
@@ -568,6 +713,7 @@ impl Views {
                 Col::number("% of receipts", 100.0, ERROR_SHARE),
             ]);
         }
+        add_rate_cols(&mut cols, rows.iter().map(|l| &l.sum));
         let label = |l: &PeriodLine| l.from.format(format).to_string();
         // Newest first, like the data table.
         let line = |r: usize| &rows[rows.len() - 1 - r];
@@ -580,6 +726,7 @@ impl Views {
                     "Shorts" => Cell::Money(l.sum.shorts),
                     "Net" => Cell::Money(l.sum.net()),
                     "Gross" => Cell::Money(l.sum.gross()),
+                    "Per 100" | "% of volume" => rates_cell(&l.sum, col),
                     "Cash" | "Card" | "Receipts" | "% of receipts" => takings_cell(&l.takings, col),
                     _ => Cell::Dated(l.from, label(l)),
                 }
@@ -599,6 +746,10 @@ impl Views {
     /// Returns where to go, and the hidden columns if the user changed them.
     pub fn show_table(&mut self, ui: &mut Ui, books: &Books, back: Option<&str>) -> (Option<Go>, Option<String>) {
         let mut go = None;
+        let a = Around { books, choices: &self.choices, docs: &self.docs, busy: self.busy };
+        if let Some(to) = self.desk.show(ui, a) {
+            go = Some(to);
+        }
         let mut columns = None;
         ui.add_space(8.0);
         ui.heading("Data table");
@@ -649,7 +800,8 @@ impl Views {
         }
         let cols: Vec<Col> = RECORD_COLS.into_iter().filter(|c| !self.hidden.contains(c.name)).collect();
         let rows = &self.listed.records;
-        self.records_grid.show(ui, self.version, &cols, n, None, |r, col| {
+        let open = Some("Show the details, and add notes");
+        let clicked = self.records_grid.show(ui, self.version, &cols, n, open, |r, col| {
             let r = &books.records[rows[r]];
             match col {
                 "Date" => Cell::Day(r.day),
@@ -657,9 +809,13 @@ impl Views {
                 "Attendant" => Cell::Text((&r.attendant).into()),
                 "Amount" => Cell::Money(r.amount),
                 "Comment" => Cell::Text(one_line(&r.comment)),
+                "Your notes" => Cell::Text(one_line(&r.note)),
                 _ => Cell::Text(format!("{} › {} › {}", r.file, r.tab, r.cell).into()),
             }
         });
+        if let Some(r) = clicked.map(|r| &books.records[rows[r]]) {
+            self.desk.open(About::record(r.person, &r.site, r.day));
+        }
         (go, columns)
     }
 
@@ -680,7 +836,8 @@ impl Views {
             Col::number("Receipts", 110.0, "Cash plus card."),
             Col::text("Source", 280.0, "The file, tab and cells: cash first, then card."),
         ];
-        self.receipts_grid.show(ui, self.version, &COLS, rows.len(), None, |r, col| {
+        let open = Some("Show the details, and add notes");
+        let clicked = self.receipts_grid.show(ui, self.version, &COLS, rows.len(), open, |r, col| {
             let r = &books.receipts[rows[r]];
             match col {
                 "Date" => Cell::Day(r.day),
@@ -694,6 +851,9 @@ impl Views {
                 }
             }
         });
+        if let Some(r) = clicked.map(|r| &books.receipts[rows[r]]) {
+            self.desk.open(About { when: When::Day(r.day), ..About::site(&r.site) });
+        }
     }
 }
 
@@ -705,12 +865,13 @@ const SHARE_DOLLARS: &str = "Their gross as a share of the gross at the same sit
 pub const ERROR_SHARE: &str =
     "Gross error dollars as a share of cash plus card receipts. Only days that have receipts count.";
 
-const RECORD_COLS: [Col; 6] = [
+const RECORD_COLS: [Col; 7] = [
     Col::text("Date", 132.0, ""),
     Col::text("Site", 110.0, ""),
     Col::text("Attendant", 150.0, ""),
     Col::number("Amount", 80.0, "Overs are plain. Shorts are red, in parentheses."),
     Col::text("Comment", 150.0, "Comments on this figure in the spreadsheet."),
+    Col::text("Your notes", 110.0, "Notes you added to this figure."),
     Col::text("Source", 260.0, "The file, tab and cell this figure came from."),
 ];
 
@@ -743,7 +904,7 @@ fn takings_cell(t: &Takings, col: &str) -> Cell<'static> {
     }
 }
 
-fn one_line(text: &str) -> Cow<'_, str> {
+pub fn one_line(text: &str) -> Cow<'_, str> {
     if text.contains(['\n', '\r']) { text.split_whitespace().collect::<Vec<_>>().join(" ").into() } else { text.into() }
 }
 
@@ -831,6 +992,44 @@ fn totals(s: &Summary) -> Vec<Card> {
     ]
 }
 
+/// Errors against what was handled, once that is known.
+fn rate_cards(s: &Summary) -> Vec<Card> {
+    let r = &s.rates;
+    let card = |title, value: String, n: u64, help, dollars| {
+        let value = if n < ENOUGH { "Not enough data".to_owned() } else { value };
+        Card::new(title, value, help, r.behind(dollars))
+    };
+    let mut out = Vec::new();
+    if r.transactions > 0 {
+        let n = count(r.transactions.unsigned_abs());
+        out.push(
+            card("Errors per 100", rate_text(r.per_hundred()), r.errors, PER_HUNDRED, false)
+                .note(format!("{} in {n} transactions", count(r.errors))),
+        );
+    }
+    if r.dollars > Cents::ZERO {
+        out.push(
+            card("Share of volume", percent(r.dollar_share()), r.paid_errors, OF_VOLUME, true)
+                .note(format!("{} of {}", r.gross, r.dollars)),
+        );
+    }
+    out
+}
+
+/// Adds the columns for rates when any row has one.
+fn add_rate_cols<'a>(cols: &mut Vec<Col>, sums: impl Iterator<Item = &'a Summary> + Clone) {
+    if sums.clone().any(|s| s.rates.transactions > 0) {
+        cols.push(Col::number("Per 100", 118.0, PER_HUNDRED));
+    }
+    if sums.clone().any(|s| s.rates.dollars > Cents::ZERO) {
+        cols.push(Col::number("% of volume", 118.0, OF_VOLUME));
+    }
+}
+
+fn rates_cell(s: &Summary, col: &str) -> Cell<'static> {
+    if col == "Per 100" { rate_cell(&s.rates) } else { volume_cell(&s.rates) }
+}
+
 /// Under five errors a rate or ratio says little, so it is not shown.
 pub const ENOUGH: u64 = 5;
 
@@ -908,6 +1107,10 @@ fn show_summary(ui: &mut Ui, p: &Profile, one_sided: bool, go: &mut Option<Go>) 
                 all.gross()
             )),
         );
+    }
+    let rates = rate_cards(s);
+    if !rates.is_empty() {
+        section(ui, "Against transactions", rates);
     }
     section(ui, if is_site { "Streaks and balance" } else { "Streaks, balance and shares" }, patterns);
 

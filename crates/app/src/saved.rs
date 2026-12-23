@@ -50,9 +50,9 @@ impl Saved {
         let mut used: HashSet<i64> = self.filters().flat_map(|f| f.people.iter().copied()).collect();
         used.extend(self.person);
         used.extend(&self.compare.people);
-        for r in &books.records {
-            if used.remove(&r.person) {
-                self.names.insert(r.person, (r.site.clone(), r.attendant.clone()));
+        for (person, site, name) in everyone(books) {
+            if used.remove(&person) {
+                self.names.insert(person, (site.to_owned(), name.to_owned()));
             }
         }
     }
@@ -62,16 +62,17 @@ impl Saved {
     fn settle(mut self, books: &Books) -> Result<(Saved, usize), String> {
         let mut now: HashMap<(&str, String), i64> = HashMap::new();
         let mut sites: HashSet<&str> = books.receipts.iter().map(|r| r.site.as_str()).collect();
+        sites.extend(books.extras.volumes.iter().map(|v| v.site.as_str()));
         if self.names.is_empty() {
             sites.extend(books.records.iter().map(|r| r.site.as_str()));
         } else {
             let wanted: HashSet<_> = self.names.values().map(|(_, n)| name_key(n)).collect();
             let mut keys: HashMap<&str, String> = HashMap::new();
-            for r in &books.records {
-                sites.insert(&r.site);
-                let key = keys.entry(&r.attendant).or_insert_with(|| name_key(&r.attendant));
+            for (person, site, name) in everyone(books) {
+                sites.insert(site);
+                let key = keys.entry(name).or_insert_with(|| name_key(name));
                 if wanted.contains(key) {
-                    now.entry((&r.site, key.clone())).or_insert(r.person);
+                    now.entry((site, key.clone())).or_insert(person);
                 }
             }
         }
@@ -81,6 +82,9 @@ impl Saved {
         let mut missing = 0;
         let drills = self.drill.iter_mut().flat_map(|d| &mut d.filters);
         for f in std::iter::once(&mut self.filter).chain(drills) {
+            if f.fields.keys().any(|id| books.extras.custom(*id).is_none()) {
+                return Err("It uses one of your own fields that was deleted.".to_owned());
+            }
             let (people, places) = (f.people.len(), f.sites.len());
             f.people = f.people.iter().filter_map(|p| person(*p)).collect();
             f.sites.retain(|s| sites.contains(s.as_str()));
@@ -94,6 +98,9 @@ impl Saved {
         }
         if self.site.as_ref().is_some_and(|s| !sites.contains(s.as_str())) {
             return Err(gone.to_owned());
+        }
+        if !self.pivot.keep_known(books) && self.page == Page::Pivot {
+            return Err("It uses one of your own fields that was deleted.".to_owned());
         }
         let picks = &mut self.compare;
         let before = picks.people.len() + picks.sites.len();
@@ -112,6 +119,13 @@ impl Saved {
         let drill = self.drill.iter().flat_map(|d| d.filters.clone());
         std::iter::once(self.filter.clone()).chain(own).chain(drill).filter(|f| !f.is_empty()).collect()
     }
+}
+
+/// Everyone with a record or a count, as (person, site, name).
+fn everyone(books: &Books) -> impl Iterator<Item = (i64, &str, &str)> {
+    let records = books.records.iter().map(|r| (r.person, r.site.as_str(), r.attendant.as_str()));
+    let counts = books.extras.volumes.iter();
+    records.chain(counts.filter_map(|v| Some((v.person?, v.site.as_str(), v.attendant.as_str()))))
 }
 
 /// One saved view, ready to open, or why it cannot be.

@@ -1,14 +1,15 @@
 //! Puts attendants, sites or periods side by side.
 
 use crate::charts::{Column, Columns, Ink, Unit};
-use crate::filters::{Choices, menu, read_date, text_limit};
+use crate::filters::{Choices, menu, text_limit};
 use crate::lens::{right, told};
+use crate::log::{OF_VOLUME, PER_HUNDRED, rate_text};
 use crate::look::{amount_color, count, percent, scrolled};
 use crate::saved::Named;
-use crate::views::{ERROR_SHARE, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
+use crate::views::{ENOUGH, ERROR_SHARE, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
-use osd_engine::{Books, Cents, Filter, Kind, Period, Summary, Takings, change};
+use osd_engine::{Books, Cents, Filter, Kind, Period, Summary, Takings, change, read_date};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +59,9 @@ enum Value {
     Count(u64),
     Money(Option<Cents>),
     Share(Option<f64>),
+    Rate(Option<f64>),
+    /// Too few errors for a rate.
+    Few,
 }
 
 struct Row {
@@ -72,7 +76,7 @@ fn exactly(kind: Kind, size: Option<Cents>) -> Filter {
     Filter { least: size, most: size, ..Filter::kind(kind) }
 }
 
-const ROWS: [Row; 12] = {
+const ROWS: [Row; 14] = {
     const fn row(name: &'static str, help: &'static str, of: fn(&Item) -> Value, behind: fn(&Item) -> Filter) -> Row {
         Row { name, help, of, behind }
     }
@@ -130,6 +134,31 @@ const ROWS: [Row; 12] = {
         ),
         // Shown only for whole sites. Receipts cannot be split by attendant.
         row("% of receipts", ERROR_SHARE, |i| Value::Share(i.takings.error_share()), |_| Filter::kind(Kind::Errors)),
+        // Shown only when there are counts.
+        row(
+            "Per 100 transactions",
+            PER_HUNDRED,
+            |i| {
+                if i.sum.rates.transactions > 0 && i.sum.rates.errors < ENOUGH {
+                    Value::Few
+                } else {
+                    Value::Rate(i.sum.rates.per_hundred())
+                }
+            },
+            |i| i.sum.rates.behind(false),
+        ),
+        row(
+            "% of dollar volume",
+            OF_VOLUME,
+            |i| {
+                if i.sum.rates.dollars.0 > 0 && i.sum.rates.paid_errors < ENOUGH {
+                    Value::Few
+                } else {
+                    Value::Share(i.sum.rates.dollar_share())
+                }
+            },
+            |i| i.sum.rates.behind(true),
+        ),
     ]
 };
 
@@ -445,7 +474,13 @@ impl Compare {
                     }
                 }
                 ui.end_row();
-                for row in ROWS.iter().filter(|r| receipts || r.name != "% of receipts") {
+                for row in ROWS.iter().filter(|r| match r.name {
+                    "% of receipts" => receipts,
+                    "Per 100 transactions" | "% of dollar volume" => {
+                        self.items.iter().any(|i| i.sum.rates != Default::default())
+                    }
+                    _ => true,
+                }) {
                     ui.label(row.name).on_hover_text(row.help);
                     let base = &self.items[0];
                     for (n, i) in self.items.iter().enumerate() {
@@ -474,8 +509,10 @@ fn value(ui: &mut Ui, row: &Row, i: &Item) -> bool {
         Value::Money(Some(c)) => (c.to_string(), Some(c)),
         Value::Money(None) => ("None".to_owned(), None),
         Value::Share(s) => (percent(s), None),
+        Value::Rate(r) => (rate_text(r), None),
+        Value::Few => ("Not enough data".to_owned(), None),
     };
-    let nothing = matches!(&text[..], "—" | "None");
+    let nothing = matches!(&text[..], "—" | "None" | "Not enough data");
     let text = RichText::new(text).color(amount_color(ui, color.unwrap_or_default()));
     right(ui, |ui| {
         if nothing {
@@ -507,6 +544,10 @@ fn changes(ui: &mut Ui, row: &Row, base: &Item, i: &Item) {
         }
         (Value::Share(Some(a)), Value::Share(Some(b))) => {
             (Some(plus(b > a, format!("{:.3} points", (b - a) * 100.0))), None, Cents::ZERO)
+        }
+        (Value::Rate(Some(a)), Value::Rate(Some(b))) => {
+            let part = (a > 0.0).then(|| (b - a) / a);
+            (Some(plus(b > a, format!("{:.2}", b - a))), part, Cents::ZERO)
         }
         _ => (None, None, Cents::ZERO),
     };
