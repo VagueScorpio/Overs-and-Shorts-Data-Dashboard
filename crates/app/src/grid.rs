@@ -193,6 +193,8 @@ impl Grid {
                                         Layout::left_to_right(Align::Center)
                                     };
                                     ui.with_layout(layout, |ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        ui.spacing_mut().button_padding.x = 0.0;
                                         let name = egui::RichText::new(c.name).strong();
                                         let help = format!("{}\nClick to sort.", c.help);
                                         let button = egui::Button::new(name).frame(false);

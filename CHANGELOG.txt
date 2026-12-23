@@ -3,6 +3,7 @@ OVERS AND SHORTS DATA DASHBOARD: CHANGELOG
 TABLE OF CONTENTS
   1. Version 1.0 - Foundation (December 22, 2026)
   2. Version 1.1 - Importing spreadsheets (December 22, 2026)
+  3. Version 1.2 - Filters and views (December 22, 2026)
 
 
 ================================================================
@@ -83,3 +84,45 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.1.md.
+
+
+================================================================
+3. VERSION 1.2 - FILTERS AND VIEWS (December 22, 2026)
+================================================================
+
+WHAT CHANGED
+  - A filter bar sits on top of Home, Attendants, Sites and the data table.
+    Filter by site, attendant, dates, weekday, over or short, size of the
+    amount, and comments. One filter applies to all four pages.
+  - A new Attendants page lists everyone with their totals and their share of
+    their site's errors. Click one to see totals, averages, largest amounts,
+    streaks, days, months, years and comments.
+  - A new Sites page does the same for sites, and adds cash, card, and error
+    dollars as a share of receipts.
+  - Click a number to open the records behind it. A Back button returns you.
+  - The data table sorts by any column, shows comments, and lets you choose
+    its columns. The choice is remembered. It can also list site receipts.
+  - The People page is now called Names, so it is not mistaken for Attendants.
+  - In a narrow window, the scroll bar stays on screen.
+  - Symbols in comments show in more cases, instead of as boxes.
+
+WHY
+  - Totals for everyone say little. The useful questions are about one person,
+    one site or one stretch of time.
+
+HOW
+  - The filter is like a sieve. Records go through it once, and every page adds
+    up what is left. That is why attendant, site and month totals always agree.
+  - Streaks count calendar days. The files cannot show days off, so a day off
+    counts as clean. A day that no file covers ends a streak.
+  - Under five errors, overs against shorts reads "Not enough data". Streaks
+    and ratios are hidden when a filter would make them misleading.
+  - Error dollars are compared with receipts only on days that have receipts.
+  - Databases from versions 1.0 and 1.1 open as they are.
+
+LIMITS
+  - Filters are not kept after the app closes. Saved views come in version 1.4.
+  - Receipts belong to a whole site, so they cannot be split by attendant.
+
+TESTING
+  - See docs/TEST-NOTES-v1.2.md.

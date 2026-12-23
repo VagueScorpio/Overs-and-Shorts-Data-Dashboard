@@ -284,6 +284,14 @@ fn thin_data_is_not_dressed_up() {
     assert!(sees(&w, "Not enough data"));
     assert!(sees(&w, "needs every day"));
     shot(&mut w, "35-thin.png");
+
+    // Hiding every over must not read as "no overs for each short".
+    press(&mut w, "Clear filters");
+    assert!(!sees(&w, "needs overs and shorts"));
+    menu(&mut w, "All records");
+    press(&mut w, "Shorts only");
+    close_menu(&mut w);
+    assert!(sees(&w, "needs overs and shorts"));
 }
 
 /// Everything must stay on the screen when it is small or scaled up.

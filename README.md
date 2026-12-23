@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.1 imports your own spreadsheets, checks them, and lets you undo any import. Filters and charts come next.
+Version 1.2 adds filters, and a view for each attendant and each site. Charts come next.
 
 | Version | Adds |
 |---|---|
@@ -32,6 +32,12 @@ Put the exe in a folder you can write to and open it. Everything it saves goes i
 3. Read what the checks found, see what will change, then import.
 
 Your original files are never changed. Every import can be undone on the Imports page. Notes, comments and red numbers can be read only from xlsx and xlsm files.
+
+### Looking around
+
+The filter bar on top applies to Home, Attendants, Sites and the data table. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
+
+Streaks count calendar days. The files cannot show days off, so those count as clean.
 
 To try it with made-up workbooks, run `cargo run --release -p osd-engine --example write_samples -- <folder>`.
 

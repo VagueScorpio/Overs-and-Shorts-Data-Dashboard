@@ -235,15 +235,15 @@ impl Views {
             return None;
         }
         const COLS: [Col; 10] = [
-            Col::text("Attendant", 150.0, ""),
+            Col::text("Attendant", 146.0, ""),
             Col::text("Site", 100.0, "Every site with a record for them."),
-            Col::number("Errors", 56.0, ERRORS),
-            Col::number("Overs", 52.0, "How many errors were over."),
-            Col::number("Shorts", 56.0, "How many errors were short."),
+            Col::number("Errors", 62.0, ERRORS),
+            Col::number("Overs", 60.0, "How many errors were over."),
+            Col::number("Shorts", 62.0, "How many errors were short."),
             Col::number("Net", 80.0, NET),
             Col::number("Gross", 74.0, GROSS),
             Col::number("Largest short", 106.0, "The biggest single short."),
-            Col::number("Error share", 92.0, SHARE_ERRORS),
+            Col::number("Error share", 96.0, SHARE_ERRORS),
             Col::number("Dollar share", 96.0, SHARE_DOLLARS),
         ];
         let rows = &self.people;
@@ -279,9 +279,9 @@ impl Views {
             return None;
         }
         const COLS: [Col; 9] = [
-            Col::text("Site", 140.0, ""),
-            Col::number("Attendants", 84.0, "How many have a record here."),
-            Col::number("Errors", 56.0, ERRORS),
+            Col::text("Site", 130.0, ""),
+            Col::number("Attendants", 94.0, "How many have a record here."),
+            Col::number("Errors", 62.0, ERRORS),
             Col::number("Net", 80.0, NET),
             Col::number("Gross", 74.0, GROSS),
             Col::number("Cash", 110.0, "Cash receipts."),
@@ -386,8 +386,9 @@ impl Views {
         }
         match self.tab {
             Tab::Summary => {
+                let one_sided = matches!(self.bar.filter.kind, Kind::Overs | Kind::Shorts);
                 let mut go = None;
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| show_summary(ui, p, &mut go));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| show_summary(ui, p, one_sided, &mut go));
                 go
             }
             Tab::Days => self.show_periods(ui, p, &p.days, "%a %b %-d, %Y", "Day"),
@@ -415,7 +416,7 @@ impl Views {
         let is_site = matches!(p.subject, Subject::Site(_));
         let mut cols = vec![
             Col::text(name, 124.0, ""),
-            Col::number("Errors", 56.0, ERRORS),
+            Col::number("Errors", 62.0, ERRORS),
             Col::number("Overs", 72.0, "All the over amounts added up."),
             Col::number("Shorts", 80.0, "All the short amounts added up."),
             Col::number("Net", 80.0, NET),
@@ -695,7 +696,7 @@ fn totals(s: &Summary) -> Vec<Card> {
 /// Under five errors a rate or ratio says little, so it is not shown.
 const ENOUGH: u64 = 5;
 
-fn show_summary(ui: &mut Ui, p: &Profile, go: &mut Option<Go>) {
+fn show_summary(ui: &mut Ui, p: &Profile, one_sided: bool, go: &mut Option<Go>) {
     let s = &p.sum;
     let base = p.subject.filter();
     let is_site = matches!(p.subject, Subject::Site(_));
@@ -734,11 +735,18 @@ fn show_summary(ui: &mut Ui, p: &Profile, go: &mut Option<Go>) {
     let mut patterns = vec![
         streak_card("Longest error streak", p.streaks.map(|s| s.errors), ERROR_STREAK),
         streak_card("Longest clean streak", p.streaks.map(|s| s.clean), CLEAN_STREAK),
-        ratio_card("Overs/shorts, days", s.day_ratio(), s, "Over days divided by short days. 1.00 is an even split."),
+        ratio_card(
+            "Overs/shorts, days",
+            s.day_ratio(),
+            s,
+            one_sided,
+            "Over days divided by short days. 1.00 is an even split.",
+        ),
         ratio_card(
             "Overs/shorts, dollars",
             s.dollar_ratio(),
             s,
+            one_sided,
             "Total overs divided by total shorts. 1.00 is an even split.",
         ),
     ];
@@ -815,7 +823,12 @@ fn streak_card(title: &'static str, streak: Option<Option<Streak>>, help: &'stat
     }
 }
 
-fn ratio_card(title: &'static str, ratio: Option<f64>, s: &Summary, help: &'static str) -> Card {
+fn ratio_card(title: &'static str, ratio: Option<f64>, s: &Summary, one_sided: bool, help: &'static str) -> Card {
+    if one_sided {
+        let help = "This compares overs with shorts, and the filter hides one of them.";
+        return Card { behind: None, ..Card::new(title, "Not shown".to_owned(), help, Filter::default()) }
+            .note("needs overs and shorts".to_owned());
+    }
     let value = match ratio {
         _ if s.errors() < ENOUGH => "Not enough data".to_owned(),
         None => "No shorts".to_owned(),
