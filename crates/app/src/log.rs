@@ -1,11 +1,13 @@
 //! The log of comments and notes, and the page of transaction counts.
 
+use crate::catch;
 use crate::desk::{Around, FigureForm, NoteForm, Pick, about_filter, about_text, field, source_text};
 use crate::grid::{Cell, Col, Grid};
-use crate::look::{count, percent, scrolled};
+use crate::look::{count, percent, rate_text, scrolled};
 use crate::views::{ENOUGH, ERRORS, GROSS, Go, one_line};
 use eframe::egui::{self, Ui};
 use osd_engine::{About, Books, Cents, Filter, Note, Rates, Remark, View, When};
+use osd_export::Value;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Show {
@@ -161,11 +163,6 @@ pub const PER_HUNDRED: &str =
     "Errors for every 100 transactions. Only days with a transaction count are used, so nothing is estimated.";
 pub const OF_VOLUME: &str = "Gross error dollars as a share of dollar volume. Only days with a dollar volume are used.";
 
-/// `0.56`, or why there is no rate.
-pub fn rate_text(r: Option<f64>) -> String {
-    r.map_or("—".to_owned(), |r| format!("{r:.2}"))
-}
-
 /// A rate needs enough errors behind it to say anything.
 pub fn rate_cell(r: &Rates) -> Cell<'static> {
     match r.per_hundred() {
@@ -300,7 +297,7 @@ impl CountsPage {
             let share = if few { "not enough data".to_owned() } else { percent(r.dollar_share()) };
             said.push(format!("{} in volume, and {} in errors on the same days: {share}.", r.dollars, r.gross));
         }
-        ui.label(said.join(" "));
+        catch::label(ui, said.join(" "));
         ui.add_space(4.0);
         if self.by == By::Days {
             self.days(ui, a, view, version);
@@ -384,6 +381,17 @@ impl CountsPage {
 
 /// Notes about one attendant or site, and a way to add more.
 pub fn notes_tab(ui: &mut Ui, form: &mut NoteForm, a: Around<'_>, view: &View) -> Option<Go> {
+    if !view.notes.is_empty() {
+        catch::table(|| {
+            let cols = [("About", ""), ("Text", ""), ("From", "When you wrote the note.")];
+            let line = |i: &usize| {
+                let n = &a.books.extras.notes[*i];
+                let about = about_text(&n.about, Some(&n.attendant));
+                [about, n.text.clone(), format!("Written {}", n.made)].map(Value::Text).into()
+            };
+            (cols.map(|(name, help)| catch::col(name, false, help)).into(), view.notes.iter().map(line).collect())
+        });
+    }
     scrolled(ui, "Notes tab", |ui| {
         let new = form.add(ui, a, true);
         ui.add_space(8.0);

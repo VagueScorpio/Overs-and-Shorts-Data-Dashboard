@@ -160,18 +160,13 @@ impl FilterBar {
                 none_button(ui, "All attendants", &mut self.filter.people);
             });
             self.show_dates(ui, choices);
-            let ticked: Vec<_> = (0..7).filter(|d| self.filter.weekdays[*d]).collect();
-            let text = match ticked[..] {
-                [] => "Any weekday".to_owned(),
-                [one] => format!("{}s", WEEKDAYS[one]),
-                _ => ticked.iter().map(|d| &WEEKDAYS[*d][..3]).collect::<Vec<_>>().join(", "),
-            };
+            let text = self.weekdays_text();
             menu(ui, &text, |ui| {
                 for (on, name) in self.filter.weekdays.iter_mut().zip(WEEKDAYS) {
                     ui.checkbox(on, name);
                 }
             });
-            let text = KINDS.iter().find(|(k, ..)| *k == self.filter.kind).map_or("", |(_, name, _)| name);
+            let text = self.kind_text();
             menu(ui, text, |ui| {
                 for (kind, name, help) in KINDS {
                     let r = ui.radio_value(&mut self.filter.kind, kind, name);
@@ -209,15 +204,77 @@ impl FilterBar {
         self.filter != before
     }
 
-    fn show_dates(&mut self, ui: &mut Ui, choices: &Choices) {
+    pub fn dates_text(&self) -> String {
         let short = |d: NaiveDate| d.format("%b %-d, %Y").to_string();
-        let text = match (self.filter.from, self.filter.to) {
+        match (self.filter.from, self.filter.to) {
             (None, None) => "Any date".to_owned(),
             (Some(a), None) => format!("From {}", short(a)),
             (None, Some(b)) => format!("Up to {}", short(b)),
             (Some(a), Some(b)) if a == b => short(a),
             (Some(a), Some(b)) => format!("{} to {}", short(a), short(b)),
-        };
+        }
+    }
+
+    fn weekdays_text(&self) -> String {
+        let ticked: Vec<_> = (0..7).filter(|d| self.filter.weekdays[*d]).collect();
+        match ticked[..] {
+            [] => "Any weekday".to_owned(),
+            [one] => format!("{}s", WEEKDAYS[one]),
+            _ => ticked.iter().map(|d| &WEEKDAYS[*d][..3]).collect::<Vec<_>>().join(", "),
+        }
+    }
+
+    fn kind_text(&self) -> &'static str {
+        KINDS.iter().find(|(k, ..)| *k == self.filter.kind).map_or("", |(_, name, _)| name)
+    }
+
+    fn amounts_text(&self) -> String {
+        match (self.filter.least, self.filter.most) {
+            (None, None) => "Any amount".to_owned(),
+            (Some(a), None) => format!("{a} or more"),
+            (None, Some(b)) => format!("{b} or less"),
+            (Some(a), Some(b)) => format!("{a} to {b}"),
+        }
+    }
+
+    /// The filters in use, one to a line, with every choice named.
+    pub fn told(&self, choices: &Choices) -> Vec<String> {
+        let f = &self.filter;
+        let mut out = Vec::new();
+        if !f.sites.is_empty() {
+            out.push(format!("Sites: {}.", f.sites.iter().map(String::as_str).collect::<Vec<_>>().join(", ")));
+        }
+        if !f.people.is_empty() {
+            let names: Vec<_> = f.people.iter().filter_map(|p| choices.person(*p)).collect();
+            out.push(format!("Attendants: {}.", names.join(", ")));
+        }
+        if f.from.is_some() || f.to.is_some() {
+            out.push(format!("Dates: {}.", self.dates_text()));
+        }
+        if f.weekdays.contains(&true) {
+            out.push(format!("Weekdays: {}.", self.weekdays_text()));
+        }
+        if f.kind != Kind::All {
+            out.push(format!("Records: {}.", self.kind_text()));
+        }
+        if f.least.is_some() || f.most.is_some() {
+            out.push(format!("Size of the amount: {}.", self.amounts_text()));
+        }
+        if let Some(with) = f.commented {
+            out.push(if with { "Only records with a comment." } else { "Only records without a comment." }.to_owned());
+        }
+        for (id, rule) in f.fields.iter().filter(|(_, r)| !r.is_empty()) {
+            let name = choices.field(*id).map_or("", |f| &f.name);
+            out.push(format!("{name}: {}.", rule_parts(rule).join(" or ")));
+        }
+        if out.is_empty() {
+            out.push("No filters are in use.".to_owned());
+        }
+        out
+    }
+
+    fn show_dates(&mut self, ui: &mut Ui, choices: &Choices) {
+        let text = self.dates_text();
         menu(ui, &text, |ui| {
             let mut span = None;
             ui.horizontal(|ui| {
@@ -296,12 +353,7 @@ impl FilterBar {
     }
 
     fn show_amounts(&mut self, ui: &mut Ui) {
-        let text = match (self.filter.least, self.filter.most) {
-            (None, None) => "Any amount".to_owned(),
-            (Some(a), None) => format!("{a} or more"),
-            (None, Some(b)) => format!("{b} or less"),
-            (Some(a), Some(b)) => format!("{a} to {b}"),
-        };
+        let text = self.amounts_text();
         menu(ui, &text, |ui| {
             ui.label("Size of the amount, over or short");
             let read = |t: &str| Cents::parse(t).ok().filter(|c| !c.is_short());
@@ -320,6 +372,11 @@ fn typed_date(d: NaiveDate) -> String {
 }
 
 fn rule_text(r: &Rule) -> String {
+    let parts = rule_parts(r);
+    if parts.len() > 2 { format!("{} choices", parts.len()) } else { parts.join(" or ") }
+}
+
+fn rule_parts(r: &Rule) -> Vec<String> {
     let end = |v: &Option<Val>| v.as_ref().map(Val::to_string);
     let mut parts: Vec<String> = r.among.iter().map(Val::to_string).collect();
     match (end(&r.from), end(&r.to)) {
@@ -331,7 +388,7 @@ fn rule_text(r: &Rule) -> String {
     if r.blank {
         parts.push("not filled in".to_owned());
     }
-    if parts.len() > 2 { format!("{} choices", parts.len()) } else { parts.join(" or ") }
+    parts
 }
 
 pub fn text_limit<T>(

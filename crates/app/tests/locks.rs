@@ -379,3 +379,129 @@ fn everything_fits_in_a_small_window_at_150_percent() {
     fits(&w, &["Password now", "Lock now", "BitLocker", "If you lose", "Turn encryption off", "Everything the app"]);
     shot(&mut w, "9-settings-150.png");
 }
+
+/// Saves a full backup from the Settings page.
+fn back_up_to(w: &mut Window, path: &Path) {
+    let ctx = w.ctx.clone();
+    w.state_mut().as_mut().unwrap().save_backup(path, &ctx);
+    wait(w);
+}
+
+fn choose_backup(w: &mut Window, path: &Path) {
+    let ctx = w.ctx.clone();
+    w.state_mut().as_mut().unwrap().open_backup(path, &ctx);
+    wait(w);
+}
+
+fn agree_and_restore(w: &mut Window) {
+    w.get_by_label("Replace everything here with this backup").scroll_to_me();
+    w.run_steps(3);
+    click(w, "Replace everything here with this backup");
+    w.get_by_label("Restore it now").scroll_to_me();
+    w.run_steps(3);
+    click(w, "Restore it now");
+}
+
+#[test]
+fn a_readable_backup_goes_out_and_comes_back() {
+    let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
+    let file = out.path().join("b.zip");
+    let mut w = open(dir.path());
+    click(&mut w, "Load sample data");
+    page(&mut w, "Settings");
+    click(&mut w, "Back up everything");
+    shot(&mut w, "30-backup.png");
+    back_up_to(&mut w, &dir.path().join("b.zip"));
+    assert!(says(&w, "Save it somewhere else."));
+    assert!(!dir.path().join("b.zip").exists());
+    back_up_to(&mut w, &file);
+    assert!(says(&w, "Anyone who has the file can read it."));
+
+    // An empty copy of the app on another PC takes it.
+    let other = tempdir().unwrap();
+    let mut w = open(other.path());
+    assert!(says(&w, "Nothing here yet"));
+    assert!(w.query_by_label("Restore a backup…").is_some());
+    choose_backup(&mut w, &file);
+    assert!(says(&w, "It holds"));
+    assert!(says(&w, "Encryption stays off."));
+    shot(&mut w, "31-restore.png");
+    click(&mut w, "Restore it now");
+    assert!(says(&w, "It holds"), "nothing happens before the tick");
+    agree_and_restore(&mut w);
+    assert!(says(&w, "The backup is restored."), "{:?}", w.state().as_ref().unwrap().is_busy());
+    page(&mut w, "Home");
+    assert!(says(&w, "Total shorts"));
+}
+
+#[test]
+fn a_backup_with_its_own_password() {
+    let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
+    let file = out.path().join("b.zip");
+    let mut w = open(dir.path());
+    click(&mut w, "Load sample data");
+    page(&mut w, "Settings");
+    click(&mut w, "Back up everything");
+    click(&mut w, "Lock it with a password");
+    assert!(says(&w, "If you lose the password, nobody can open this backup."));
+    type_in(&mut w, "New password", SECOND);
+    type_in(&mut w, "New password again", SECOND);
+    shot(&mut w, "32-backup-password.png");
+    back_up_to(&mut w, &file);
+    assert!(says(&w, "It is locked with a password."));
+    assert!(!says(&w, "Anyone who has the file"));
+
+    choose_backup(&mut w, &file);
+    assert!(says(&w, "It is locked, so the app cannot say what is in it yet."));
+    type_in(&mut w, "Password of the backup", "not this one at all");
+    agree_and_restore(&mut w);
+    assert!(!says(&w, "The backup is restored."));
+    assert!(!dir.path().join("backups").exists(), "a wrong password changes nothing");
+    type_in(&mut w, "Password of the backup", SECOND);
+    click(&mut w, "Restore it now");
+    assert!(says(&w, "The backup is restored. What was here before is saved in"));
+    assert_eq!(std::fs::read_dir(dir.path().join("backups")).unwrap().count(), 1);
+    assert!(matches!(look(dir.path()).unwrap(), State::Open), "encryption stays as it was here");
+}
+
+#[test]
+fn an_encrypted_folder_makes_locked_backups_and_stays_locked() {
+    let (dir, mut w, recovery) = encrypted();
+    let out = tempdir().unwrap();
+    let file = out.path().join("b.zip");
+    click(&mut w, "Back up everything");
+    assert!(says(&w, "The backup is locked too."));
+    assert!(w.query_by_label("Leave it readable. Anyone who has the file can read your data.").is_none());
+    back_up_to(&mut w, &file);
+    assert!(says(&w, "It is locked with a password."));
+
+    choose_backup(&mut w, &file);
+    click(&mut w, "Use its recovery key");
+    type_in(&mut w, "Recovery key of the backup", &recovery);
+    agree_and_restore(&mut w);
+    assert!(says(&w, "The backup is restored."));
+    assert!(matches!(look(dir.path()).unwrap(), State::Locked(_)));
+    for f in std::fs::read_dir(dir.path().join("backups")).unwrap() {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        assert!(!bytes.windows(15).any(|b| b == b"SQLite format 3"), "the safety copy is locked too");
+    }
+
+    // The same password still opens it.
+    drop(w);
+    let mut w = open(dir.path());
+    type_in(&mut w, "Password", PASSWORD);
+    click(&mut w, "Unlock");
+    page(&mut w, "Home");
+    assert!(says(&w, "Total shorts"));
+}
+
+#[test]
+fn a_file_that_is_no_backup_is_refused() {
+    let (dir, out) = (tempdir().unwrap(), tempdir().unwrap());
+    let mut w = open(dir.path());
+    let file = out.path().join("x.zip");
+    std::fs::write(&file, "not a zip").unwrap();
+    choose_backup(&mut w, &file);
+    assert!(!says(&w, "It holds") && !says(&w, "Restore it now"));
+    assert!(says(&w, "backup"));
+}

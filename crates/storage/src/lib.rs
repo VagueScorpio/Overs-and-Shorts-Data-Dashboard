@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+mod backup;
 mod books;
 mod compare;
 mod extras;
@@ -16,6 +17,7 @@ mod imports;
 mod people;
 mod vault;
 
+pub use backup::{BACKUPS, Backup, back_up, look_inside, restore, today};
 pub use compare::{Change, Changes};
 pub use extras::{DocumentRow, LoadPlan, PageRow, PageState, Source, Typed};
 pub use imports::ImportRow;
@@ -62,7 +64,7 @@ pub enum StorageError {
     FieldExists(String),
     #[error("This needs a date.")]
     NeedsDay,
-    #[error("Cancelled. Nothing was imported.")]
+    #[error("Cancelled. Nothing was changed.")]
     Cancelled,
     #[error("That password is not right. Capital letters count.")]
     WrongPassword,
@@ -88,6 +90,14 @@ pub enum StorageError {
     KeptOld(std::path::PathBuf),
     #[error("The change worked, but this file could not be removed: {}. Close other programs that may use it, then start the app again.", .0.display())]
     NotRemoved(std::path::PathBuf),
+    #[error("That file is not a full backup from this app, or it is not complete.")]
+    NotABackup,
+    #[error("That backup was made by a newer version of the app. Use the newer app to restore it.")]
+    NewerBackup,
+    #[error("The backup is damaged. Use another one.")]
+    BackupDamaged,
+    #[error("Your data is encrypted, but this older backup can still be read: {}. Delete it if you do not need it.", .0.display())]
+    BackupReadable(std::path::PathBuf),
     #[error("A file could not be read or written. ({0})")]
     File(#[from] std::io::Error),
     #[error("Database problem: {0}")]
@@ -154,7 +164,7 @@ impl BatchKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
     pub sites: i64,
     pub attendants: i64,

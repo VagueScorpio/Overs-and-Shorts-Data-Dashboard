@@ -39,6 +39,11 @@ pub fn is_in_onedrive(dir: &Path) -> bool {
     is_inside(dir, roots.map(PathBuf::from))
 }
 
+/// Said about a file saved in `dir`, if it will not stay on this PC.
+pub fn cloud_note(dir: &Path) -> &'static str {
+    if is_in_onedrive(dir) { " This folder is inside OneDrive, so Windows may copy it to the cloud." } else { "" }
+}
+
 fn is_inside(dir: &Path, roots: impl IntoIterator<Item = PathBuf>) -> bool {
     // Windows ignores case in paths.
     let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());

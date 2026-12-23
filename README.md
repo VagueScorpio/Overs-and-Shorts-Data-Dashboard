@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.7 adds optional encryption. Exports, reports and backup come next.
+Version 1.8 adds exports, reports and full backups. A full test pass and the user manual come next.
 
 Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 or later has updated.
 
@@ -57,6 +57,23 @@ This is your choice, and it is off until you turn it on. Open **Settings**, choo
 - Always copy or move the whole `data` folder. The two `.key` files in it are needed to open the database.
 - Copies of the folder made before you turned this on can still be read. So can files you save out of the app.
 
+### Saving files
+
+- **Export**, above the list of pages, saves the page on screen. Tables become Excel or CSV files, with every row. Charts become PNG or SVG files. The whole page becomes a PDF, Word or Markdown file.
+- **Reports** puts a whole report together, for everyone, a site or an attendant. You tick what goes in.
+- Every PDF, Word and Markdown file comes with a second file, the **Legend**. Figures carry a marker such as [A1]. The Legend says what each one means, how it was worked out and where it came from. It is like the key on a map.
+- **Report to share with one attendant** shows that person their own figures beside the site average. It has no other names and no flags. If fewer than three other people have figures at the site, the average is left out, because it would give theirs away.
+- Comments and notes stay out of a shared report unless you tick them. The app leaves out any that hold the name of someone else it knows. It cannot spot a nickname, so read them first.
+
+Files you save can be read by anyone who has them, even when the app's own data is encrypted.
+
+### Backing up
+
+In **Settings**, **Back up everything** saves one zip with all your data. **Restore a backup** puts it back, here or on another PC. The app shows what is in the backup first, and saves a copy of what it replaces in the `backups` folder inside `data`.
+
+If your data is encrypted, so is the backup, and it opens with the password or recovery key you had when you made it. If not, you can give the backup a password of its own. **There is no recovery key for that one.**
+
+### Looking around
 ### Looking around
 
 The filter bar on top applies to every page except Documents, Own fields, Imports, Names and Settings. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
@@ -72,6 +89,7 @@ The filter bar on top applies to every page except Documents, Own fields, Import
 - **Notes** lists and searches your notes and the comments from your spreadsheets.
 - **Transactions** holds how many were handled, so errors can be shown per 100. Days without a count are left out, not guessed.
 - **Documents** keeps copies of files and searches their text. Figures can be read from a spreadsheet or CSV, and taken back.
+- **Reports** makes a report to print or send.
 - **Own fields** lets you add facts of your own, then filter and group by them.
 
 **Saved views**, above the list of pages, keeps what is on screen under a name you choose.
@@ -107,7 +125,8 @@ The first build takes several minutes because it compiles OpenSSL. Later builds 
 | `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
 | `crates/import` | Reads spreadsheets, layout profiles, checks and the text in documents. |
 | `crates/scan` | Page pictures: cleans them up and reads them with Windows. |
-| `crates/storage` | The database, held in one file, and its encryption. |
+| `crates/export` | Turns tables, charts and reports into files. |
+| `crates/storage` | The database, held in one file, its encryption and its backups. |
 | `crates/app` | The window. It shows what the engine works out. |
 
 ## Privacy

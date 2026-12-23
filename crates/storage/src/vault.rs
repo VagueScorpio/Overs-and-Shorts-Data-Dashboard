@@ -31,14 +31,16 @@ pub const KEY_COPY: &str = "over-short-copy.key";
 const NEW: &str = "over-short.new";
 /// The database from before the conversion, until the new one has opened.
 const OLD: &str = "over-short.old";
+/// A database on its way into or out of a backup.
+pub(crate) const PART: &str = "over-short.part";
 
 pub const SHORTEST_PASSWORD: usize = 8;
 
 /// Where a database is and how to open it.
 #[derive(Clone)]
 pub struct Db {
-    path: PathBuf,
-    key: Option<DataKey>,
+    pub(crate) path: PathBuf,
+    pub(crate) key: Option<DataKey>,
 }
 
 impl Db {
@@ -273,6 +275,7 @@ pub fn look(dir: &Path) -> Result<State> {
     for name in [KEY_FILE, KEY_COPY] {
         remove(&dir.join(format!("{name}.part")))?;
     }
+    crate::backup::tidy(dir)?;
     let locked = is_locked(&db)?;
     if new.exists() {
         // While the older one is here as well, the keys may still be needed.
@@ -290,7 +293,7 @@ pub fn look(dir: &Path) -> Result<State> {
 }
 
 /// `None` when there is no database, or only an empty file.
-fn is_locked(db: &Path) -> Result<Option<bool>> {
+pub(crate) fn is_locked(db: &Path) -> Result<Option<bool>> {
     let mut start = Vec::new();
     match File::open(db) {
         Ok(f) => f.take(16).read_to_end(&mut start)?,
@@ -304,6 +307,10 @@ fn is_locked(db: &Path) -> Result<Option<bool>> {
 /// place: checks that one, then removes the older one.
 pub fn settle(dir: &Path, db: &Db, store: &Store) -> Result<()> {
     let old = dir.join(OLD);
+    if let Some(key) = &db.key {
+        // Tried again each time the data is opened, so it does not stop that.
+        let _ = lock_backups(dir, key);
+    }
     if !old.exists() {
         return Ok(());
     }
@@ -314,6 +321,12 @@ pub fn settle(dir: &Path, db: &Db, store: &Store) -> Result<()> {
         remove_keys(dir)?;
     }
     wipe(&old)
+}
+
+/// Backups made before the data was encrypted must not stay readable.
+fn lock_backups(dir: &Path, key: &DataKey) -> Result<()> {
+    let keys = KeyFile::read(dir)?;
+    crate::backup::lock_all(dir, &keys, key)
 }
 
 /// Encrypts the database. Nothing else may have it open. `progress` gets a
@@ -327,7 +340,8 @@ pub fn encrypt(
     if [KEY_FILE, KEY_COPY].iter().any(|n| dir.join(n).exists()) {
         return Err(StorageError::KeyFileInTheWay);
     }
-    convert(dir, None, Some((keys, key)), progress, Point::End)
+    convert(dir, None, Some((keys, key)), progress, Point::End)?;
+    lock_backups(dir, key)
 }
 
 /// Turns encryption off again, in the same careful way.
@@ -337,7 +351,7 @@ pub fn decrypt(dir: &Path, key: &DataKey, progress: impl Fn(f32) -> bool + Clone
 
 /// Where a test can cut the power.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Point {
+pub(crate) enum Point {
     Copied,
     KeysWritten,
     OldMoved,
@@ -385,22 +399,8 @@ fn convert(
     if stop == Point::KeysWritten {
         return Ok(());
     }
-    rename(&db, &old).map_err(undo)?;
-    if stop == Point::OldMoved {
-        return Ok(());
-    }
-    let opened = rename(&new, &db).and_then(|()| {
-        // Dropped at once, so the file can be moved again.
-        if Store::open(&db, to_key)?.is_healthy()? { Ok(()) } else { Err(StorageError::WrongKeyOrDamaged) }
-    });
-    if let Err(e) = opened {
-        if db.exists() {
-            rename(&db, &new)?;
-        }
-        rename(&old, &db)?;
-        return Err(undo(e));
-    }
-    if stop == Point::NewMoved {
+    swap(dir, to_key, undo, stop)?;
+    if stop == Point::OldMoved || stop == Point::NewMoved {
         return Ok(());
     }
     if to.is_none() {
@@ -412,7 +412,64 @@ fn convert(
     wipe(&old)
 }
 
-fn raw(path: &Path, key: Option<&DataKey>) -> Result<Connection> {
+/// Puts the new database in place of the one in use, or puts everything back.
+fn swap(dir: &Path, key: Option<&DataKey>, undo: impl Fn(StorageError) -> StorageError, stop: Point) -> Result<()> {
+    let [db, new, old] = [FILE_NAME, NEW, OLD].map(|n| dir.join(n));
+    rename(&db, &old).map_err(&undo)?;
+    if stop == Point::OldMoved {
+        return Ok(());
+    }
+    let opened = rename(&new, &db).and_then(|()| {
+        // Dropped at once, so the file can be moved again.
+        if Store::open(&db, key)?.is_healthy()? { Ok(()) } else { Err(StorageError::WrongKeyOrDamaged) }
+    });
+    if let Err(e) = opened {
+        if db.exists() {
+            rename(&db, &new)?;
+        }
+        rename(&old, &db)?;
+        return Err(undo(e));
+    }
+    Ok(())
+}
+
+/// Replaces the database with the one at `from`, in the same careful way. It
+/// ends up locked with the key in use now, or plain if there is none. `last`
+/// runs when the new one is ready and the old one is still in place.
+pub(crate) fn replace(
+    dir: &Path,
+    from: &Path,
+    from_key: Option<&DataKey>,
+    key: Option<&DataKey>,
+    progress: impl Fn(f32) -> bool + Clone + Send + 'static,
+    last: impl FnOnce() -> Result<()>,
+    stop: Point,
+) -> Result<()> {
+    // Without a password, a key file here belongs to other data, and an
+    // unfinished swap would remove it.
+    if key.is_none() && [KEY_FILE, KEY_COPY].iter().any(|n| dir.join(n).exists()) {
+        return Err(StorageError::KeyFileInTheWay);
+    }
+    let new = dir.join(NEW);
+    let undo = |e: StorageError| {
+        let _ = wipe(&new);
+        e
+    };
+    copy(from, from_key, &new, key, progress.clone())
+        .and_then(|()| compare(from, from_key, &new, key, progress))
+        .and_then(|()| last())
+        .map_err(undo)?;
+    if stop == Point::Copied {
+        return Ok(());
+    }
+    swap(dir, key, undo, stop)?;
+    if stop == Point::OldMoved || stop == Point::NewMoved {
+        return Ok(());
+    }
+    wipe(&dir.join(OLD))
+}
+
+pub(crate) fn raw(path: &Path, key: Option<&DataKey>) -> Result<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     if let Some(key) = key {
         db.pragma_update(None, "key", key.for_sqlite().as_str())?;
@@ -423,7 +480,7 @@ fn raw(path: &Path, key: Option<&DataKey>) -> Result<Connection> {
     Ok(db)
 }
 
-fn copy(
+pub(crate) fn copy(
     from: &Path,
     from_key: Option<&DataKey>,
     to: &Path,
@@ -469,7 +526,7 @@ fn copy(
 }
 
 /// Reads every value of both databases. They must be the same.
-fn compare(
+pub(crate) fn compare(
     a: &Path,
     a_key: Option<&DataKey>,
     b: &Path,
@@ -537,7 +594,7 @@ fn remove_keys(dir: &Path) -> Result<()> {
 
 /// Writes zeros over a file, then deletes it. On a flash drive the maker's own
 /// electronics can still keep older pieces, which no app can reach.
-fn wipe(path: &Path) -> Result<()> {
+pub(crate) fn wipe(path: &Path) -> Result<()> {
     let zeros = vec![0u8; 1 << 20];
     let over = |f: &mut File| -> io::Result<()> {
         let mut left = f.metadata()?.len();
@@ -554,14 +611,14 @@ fn wipe(path: &Path) -> Result<()> {
     written.map_err(StorageError::File)
 }
 
-fn remove(path: &Path) -> Result<()> {
+pub(crate) fn remove(path: &Path) -> Result<()> {
     match patiently(|| fs::remove_file(path)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StorageError::NotRemoved(path.to_owned())),
         _ => Ok(()),
     }
 }
 
-fn rename(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> Result<()> {
     Ok(patiently(|| fs::rename(from, to))?)
 }
 

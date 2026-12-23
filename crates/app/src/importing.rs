@@ -25,6 +25,12 @@ pub(crate) enum Ask {
     /// Where to write a copy of this document, and its name.
     SaveCopy(i64, String),
     RecoveryKey,
+    /// Where to save what is waiting to be exported.
+    Export,
+    /// Where to save a full backup.
+    Backup,
+    /// Which backup to restore.
+    OpenBackup,
 }
 
 const ENDINGS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
@@ -137,6 +143,27 @@ impl Dashboard {
                 let dialog = dialog.set_title("Save a copy").set_file_name(name).set_directory(folder::app_folder());
                 if let Some(path) = dialog.save_file() {
                     self.write_copy(id, &path);
+                }
+            }
+            Ask::Export => {
+                let Some(e) = &self.pending else { return };
+                let dialog = dialog.set_title("Save as").set_file_name(e.file_name());
+                match dialog.add_filter(e.kind.name(), &[e.kind.ending()]).save_file() {
+                    Some(path) => self.save_export(&path, ctx),
+                    None => self.pending = None,
+                }
+            }
+            Ask::Backup => {
+                let name = format!("Over and short backup {}.zip", osd_storage::today());
+                let dialog = dialog.set_title("Save a full backup").set_file_name(name);
+                if let Some(path) = dialog.add_filter("Backup", &["zip"]).save_file() {
+                    self.save_backup(&path, ctx);
+                }
+            }
+            Ask::OpenBackup => {
+                let dialog = dialog.set_title("Choose a backup to restore");
+                if let Some(path) = dialog.add_filter("Backup", &["zip"]).pick_file() {
+                    self.open_backup(&path, ctx);
                 }
             }
             Ask::RecoveryKey => {

@@ -2,13 +2,15 @@
 
 use crate::dashboard::{Dashboard, Done, Page, Session, Stage};
 use crate::editing::WAIT;
+use crate::folder::cloud_note;
 use crate::importing::{Ask, text};
 use crate::job::Job;
-use crate::look::scrolled;
+use crate::look::{count, scrolled};
 use crate::views::Views;
 use eframe::egui::{self, RichText, Ui};
 use osd_storage::{
-    DataKey, Db, KEY_COPY, KEY_FILE, KeyFile, SHORTEST_PASSWORD, Secret, StorageError, Zeroizing, decrypt, encrypt,
+    Backup, DataKey, Db, KEY_COPY, KEY_FILE, KeyFile, SHORTEST_PASSWORD, Secret, StorageError, Zeroizing, back_up,
+    decrypt, encrypt, look_inside, restore,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -21,6 +23,8 @@ const WAITS: [u64; 7] = [1, 5, 10, 15, 30, 60, 0];
 const NOTICE: Duration = Duration::from_secs(30);
 
 const BOTH_LOST: &str = "If you lose both the password and the recovery key, nobody can open your data again. Not you, not the maker of this app, not Microsoft.";
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 type Hidden = Zeroizing<String>;
 
@@ -232,6 +236,8 @@ enum Task {
     Off,
     Change,
     Recovery,
+    Backup,
+    Restore,
 }
 
 #[derive(Default)]
@@ -241,6 +247,12 @@ pub(crate) struct SettingsPage {
     new: NewPassword,
     see: bool,
     fresh: Option<Fresh>,
+    /// The backup gets a password of its own.
+    own_lock: bool,
+    /// The backup the user chose, and whether they agreed to replace everything.
+    found: Option<Box<Backup>>,
+    agreed: bool,
+    by_recovery: bool,
 }
 
 enum Act {
@@ -250,6 +262,9 @@ enum Act {
     NewRecovery,
     Fresh(FreshAct),
     Wait(u64),
+    SaveBackup,
+    ChooseBackup,
+    Restore,
 }
 
 impl SettingsPage {
@@ -325,6 +340,28 @@ impl SettingsPage {
             });
         }
         ui.add_space(16.0);
+        ui.strong("Full backup");
+        ui.label("One file with everything: records, original files, documents, scans, notes, layouts and settings. Keep a copy on another drive, in case this one breaks.");
+        ui.horizontal_wrapped(|ui| {
+            for (task, name) in [(Task::Backup, "Back up everything"), (Task::Restore, "Restore a backup")] {
+                if ui.add(egui::Button::new(name).selected(self.task == task)).clicked() {
+                    *self = SettingsPage { task, ..SettingsPage::default() };
+                }
+            }
+        });
+        if matches!(self.task, Task::Backup | Task::Restore) {
+            ui.add_space(4.0);
+            egui::Frame::group(ui.style()).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let done = if self.task == Task::Backup {
+                    self.backup_form(ui, encrypted, busy)
+                } else {
+                    self.restore_form(ui, encrypted, busy)
+                };
+                act = act.take().or(done);
+            });
+        }
+        ui.add_space(16.0);
         ui.strong("Good to know");
         for line in [
             BOTH_LOST,
@@ -338,6 +375,102 @@ impl SettingsPage {
             ui.label(format!("• When you copy or move your data, take the whole folder. {KEY_FILE} and {KEY_COPY} are needed to open it."));
         }
         act
+    }
+
+    fn backup_form(&mut self, ui: &mut Ui, encrypted: bool, busy: bool) -> Option<Act> {
+        let mut ok = true;
+        if encrypted {
+            ui.label("The backup is locked too. It opens with the password or the recovery key you have now, even if you change them later.");
+        } else {
+            ui.radio_value(&mut self.own_lock, false, "Leave it readable. Anyone who has the file can read your data.");
+            ui.radio_value(&mut self.own_lock, true, "Lock it with a password");
+            if self.own_lock {
+                ui.add_space(4.0);
+                self.new.show(ui, self.see);
+                ui.checkbox(&mut self.see, "Show what I type");
+                ui.label(
+                    "There is no recovery key for this file. If you lose the password, nobody can open this backup.",
+                );
+                ok = self.new.why_not().is_none();
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let save = ui.add_enabled(ok && !busy, egui::Button::new("Save the backup…")).clicked();
+            if ui.button("Cancel").clicked() {
+                *self = SettingsPage::default();
+            }
+            save.then_some(Act::SaveBackup)
+        })
+        .inner
+    }
+
+    fn restore_form(&mut self, ui: &mut Ui, encrypted: bool, busy: bool) -> Option<Act> {
+        let Some(b) = &self.found else {
+            ui.label("Choose the backup file. The app shows what is in it before anything changes.");
+            ui.add_space(6.0);
+            return ui
+                .horizontal(|ui| {
+                    let choose = ui.add_enabled(!busy, egui::Button::new("Choose a backup…")).clicked();
+                    if ui.button("Cancel").clicked() {
+                        *self = SettingsPage::default();
+                    }
+                    choose.then_some(Act::ChooseBackup)
+                })
+                .inner;
+        };
+        ui.strong(b.path.file_name().unwrap_or_default().to_string_lossy());
+        ui.label(format!("Made on {} with version {}.", b.made, b.app));
+        match b.counts {
+            Some(c) => {
+                let n =
+                    |v: i64, one: &str| format!("{} {one}{}", count(v.unsigned_abs()), if v == 1 { "" } else { "s" });
+                ui.label(format!(
+                    "It holds {} for {} at {}, {} and {}.",
+                    n(c.entries, "figure"),
+                    n(c.attendants, "attendant"),
+                    n(c.sites, "site"),
+                    n(c.comments, "comment"),
+                    n(c.files, "original file")
+                ));
+            }
+            None => {
+                ui.label("It is locked, so the app cannot say what is in it yet.");
+            }
+        }
+        let locked = b.is_locked();
+        if locked {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.by_recovery, false, "Use its password");
+                ui.radio_value(&mut self.by_recovery, true, "Use its recovery key");
+            });
+            let label = if self.by_recovery { "Recovery key of the backup" } else { "Password of the backup" };
+            secret_field(ui, label, &mut self.now, self.see || self.by_recovery);
+            if !self.by_recovery {
+                ui.checkbox(&mut self.see, "Show what I type");
+            }
+        }
+        ui.add_space(4.0);
+        ui.label("This replaces everything in the app now. The app first saves what is here now to the “backups” folder inside your data folder, so you can go back.");
+        ui.label(if encrypted {
+            "Your data stays encrypted, with the password you use now."
+        } else if locked {
+            "Encryption is off here, so the restored data will be readable by anyone who can open this folder."
+        } else {
+            "Encryption stays off."
+        });
+        ui.checkbox(&mut self.agreed, "Replace everything here with this backup");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let ok = self.agreed && !busy && (!locked || !self.now.trim().is_empty());
+            let go = ui.add_enabled(ok, egui::Button::new("Restore it now")).clicked();
+            if ui.button("Cancel").clicked() {
+                *self = SettingsPage::default();
+            }
+            go.then_some(Act::Restore)
+        })
+        .inner
     }
 
     fn form(&mut self, ui: &mut Ui, busy: bool) -> Option<Act> {
@@ -476,7 +609,7 @@ impl Dashboard {
                 let Some(job) = &self.job else { return };
                 ui.heading(job.label);
                 ui.add_space(8.0);
-                ui.label("The app makes a new copy, compares it with the original in full, and only then removes the original. If the PC stops now, nothing is lost.");
+                ui.label("The app makes a new copy, checks it in full, and only then puts it in place of the old one. If the PC stops now, nothing is lost.");
                 ui.add_space(12.0);
                 ui.add(egui::ProgressBar::new(job.fraction()).desired_width(320.0).show_percentage());
                 ui.add_space(8.0);
@@ -506,6 +639,16 @@ impl Dashboard {
             Act::Wait(m) => {
                 self.lock_minutes = m;
                 self.remember(LOCK_AFTER, m.to_string());
+            }
+            Act::SaveBackup => self.ask = Some(Ask::Backup),
+            Act::ChooseBackup => self.ask = Some(Ask::OpenBackup),
+            Act::Restore => {
+                let Some(b) = page.found.clone() else { return };
+                let (typed, by_recovery) = (page.now.clone(), page.by_recovery);
+                self.job = Some(Job::start("Checking the backup", false, &ctx, move |_| {
+                    let secret = if by_recovery { Secret::Recovery(&typed) } else { Secret::Password(&typed) };
+                    Ok(Done::CanRestore(b.unlock(secret).map_err(text)?))
+                }));
             }
             Act::TurnOn => {
                 let new = page.new.first.clone();
@@ -580,6 +723,92 @@ impl Dashboard {
         }
     }
 
+    /// Saves everything to one file.
+    pub fn save_backup(&mut self, path: &Path, ctx: &egui::Context) {
+        if !self.may_save_to(path) {
+            return;
+        }
+        if self.is_busy() {
+            self.problem = Some(WAIT.to_owned());
+            return;
+        }
+        self.save_settings();
+        let Stage::Ready(s) = &self.stage else { return };
+        let (dir, db, path) = (s.dir.clone(), s.db.clone(), path.to_owned());
+        let own = self.settings.own_lock && !db.is_encrypted();
+        let password = own.then(|| self.settings.new.first.clone());
+        self.settings = SettingsPage::default();
+        self.problem = None;
+        forget_typing(ctx);
+        self.job = Some(Job::start("Backing up", true, ctx, move |p| {
+            let p = p.clone();
+            let locked = own || db.is_encrypted();
+            let cloud = path.parent().map_or("", cloud_note);
+            let done = back_up(&dir, &db, &path, password.as_ref().map(|w| w.as_str()), VERSION, move |f| p.report(f));
+            Ok(Done::Saved(match done {
+                Ok(()) if locked => format!("Backed up to {}. It is locked with a password.{cloud}", path.display()),
+                Ok(()) => format!("Backed up to {}. Anyone who has the file can read it.{cloud}", path.display()),
+                Err(StorageError::Cancelled) => "Cancelled. No backup was saved.".to_owned(),
+                Err(e) => format!("No backup was saved. {e}"),
+            }))
+        }));
+    }
+
+    /// Shows what is in a backup. Nothing changes yet.
+    pub fn open_backup(&mut self, path: &Path, ctx: &egui::Context) {
+        if self.is_busy() {
+            self.problem = Some(WAIT.to_owned());
+            return;
+        }
+        let path = path.to_owned();
+        self.problem = None;
+        self.job = Some(Job::start("Opening the backup", false, ctx, move |_| {
+            // Not a change, so what is on screen stays.
+            Ok(look_inside(&path).map_or_else(|e| Done::Saved(text(e)), |b| Done::Found(Box::new(b))))
+        }));
+    }
+
+    pub(crate) fn show_backup(&mut self, found: Box<Backup>) {
+        self.page = Page::Settings;
+        self.settings = SettingsPage { task: Task::Restore, found: Some(found), ..SettingsPage::default() };
+    }
+
+    /// The offer on the empty first page.
+    pub(crate) fn offer_restore(&mut self) {
+        self.page = Page::Settings;
+        self.settings = SettingsPage { task: Task::Restore, ..SettingsPage::default() };
+        self.ask = Some(Ask::OpenBackup);
+    }
+
+    /// `key` opens the backup, if it is locked.
+    pub(crate) fn restore(&mut self, key: Option<DataKey>, ctx: &egui::Context) {
+        let Some(from) = self.settings.found.clone() else { return };
+        if !self.may_convert() {
+            return;
+        }
+        self.save_settings();
+        let Stage::Ready(s) = &self.stage else { return };
+        let (dir, db) = (s.dir.clone(), s.db.clone());
+        // This closes the database, which has to be free to be replaced.
+        self.stage = Stage::Working;
+        self.settings = SettingsPage::default();
+        self.forget(ctx);
+        self.job = Some(Job::start("Restoring the backup", true, ctx, move |p| {
+            let p = p.clone();
+            let said = match restore(&dir, &db, &from, key.as_ref(), VERSION, move |f| p.report(f)) {
+                Ok(None) => "The backup is restored.".to_owned(),
+                Ok(Some(kept)) => {
+                    format!("The backup is restored. What was here before is saved in {}.", kept.display())
+                }
+                Err(StorageError::Cancelled) => "Cancelled. Nothing was changed.".to_owned(),
+                Err(e @ StorageError::NotRemoved(_)) => text(e),
+                Err(e) => format!("Nothing was changed. {e}"),
+            };
+            let session = Session::open(&dir, db).map(Box::new).map_err(text)?;
+            Ok(Done::Opened(session, said))
+        }));
+    }
+
     /// Exactly one of `on` and `off` is given.
     fn convert(&mut self, label: &'static str, ctx: &egui::Context, on: Option<Fresh>, off: Option<DataKey>) {
         self.save_settings();
@@ -610,7 +839,7 @@ impl Dashboard {
             let said = match done {
                 Ok(()) => good.to_owned(),
                 Err(StorageError::Cancelled) => "Cancelled. Nothing was changed.".to_owned(),
-                Err(e @ StorageError::NotRemoved(_)) => text(e),
+                Err(e @ (StorageError::NotRemoved(_) | StorageError::BackupReadable(_))) => text(e),
                 Err(e) => format!("Nothing was changed. {e}"),
             };
             // Look at the file itself, so this fits whatever happened.
@@ -737,6 +966,7 @@ impl Dashboard {
         self.views = Views::default();
         self.wizard = None;
         self.ask = None;
+        self.pending = None;
         self.problem = None;
         self.clear_pages();
         forget_typing(ctx);

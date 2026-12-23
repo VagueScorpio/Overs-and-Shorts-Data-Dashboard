@@ -1,14 +1,16 @@
 //! The pivot builder: the user picks rows, columns, a measure and a look.
 
+use crate::catch;
 use crate::charts::{Column, Columns, Ink, Unit};
 use crate::desk::scope_help;
 use crate::filters::{Choices, WEEKDAYS, menu};
 use crate::lens::{quarters, told};
-use crate::log::{OF_VOLUME, PER_HUNDRED, rate_text};
-use crate::look::{amount_color, count, marks, percent, scrolled};
+use crate::log::{OF_VOLUME, PER_HUNDRED};
+use crate::look::{amount_color, count, marks, scrolled};
 use crate::views::{ENOUGH, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use eframe::egui::{self, Align2, Rect, Sense, Ui, pos2, vec2};
 use osd_engine::{Books, Cents, Field, Group, Measure, Period, Pivot, Summary, Value, View};
+use osd_export::Value as Shown;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -116,6 +118,10 @@ impl Picks {
     }
 }
 
+fn measure_help(m: Measure) -> &'static str {
+    MEASURES.iter().find(|(x, ..)| *x == m).map_or("", |(.., help)| help)
+}
+
 fn measure_name(m: Measure) -> &'static str {
     MEASURES.iter().find(|(x, ..)| *x == m).map_or("", |(_, name, _)| name)
 }
@@ -152,25 +158,29 @@ fn group_name(g: &Group, short: bool, choices: &Choices) -> String {
     }
 }
 
-/// The text for a cell, its amount if it is money, and whether it is a number.
-fn written(m: Measure, s: Option<&Summary>, whole: &Summary) -> (String, Cents, bool) {
-    let Some(s) = s else { return ("—".to_owned(), Cents::ZERO, false) };
+/// What a cell says. A dash means there are no records.
+fn written(m: Measure, s: Option<&Summary>, whole: &Summary) -> Shown {
+    let Some(s) = s else { return "—".into() };
     let few = m.needs_enough() && m.sample(s) < ENOUGH;
     match m.of(s, whole) {
-        Value::Rate(None) | Value::Share(None) => ("—".to_owned(), Cents::ZERO, false),
-        Value::Money(None) => ("None".to_owned(), Cents::ZERO, false),
-        _ if few => ("Not enough data".to_owned(), Cents::ZERO, false),
-        Value::Count(n) => (count(n), Cents::ZERO, true),
-        Value::Money(Some(c)) => (c.to_string(), c, true),
-        Value::Rate(rate) => (rate_text(rate), Cents::ZERO, true),
-        Value::Share(share) => (percent(share), Cents::ZERO, true),
+        Value::Rate(None) | Value::Share(None) => "—".into(),
+        Value::Money(None) => "None".into(),
+        _ if few => Shown::Few,
+        Value::Count(n) => Shown::Count(n),
+        Value::Money(Some(c)) => Shown::Money(c),
+        Value::Rate(rate) => Shown::Rate(rate),
+        Value::Share(share) => Shown::Share(share),
     }
+}
+
+fn is_number(v: &Shown) -> bool {
+    !matches!(v, Shown::Text(_) | Shown::Few)
 }
 
 /// The same cell as a whole number to sort, shade and draw by. Shares are in
 /// hundredths of a percent.
 fn size(m: Measure, s: Option<&Summary>, whole: &Summary) -> Option<i64> {
-    let s = s.filter(|s| written(m, Some(s), whole).2)?;
+    let s = s.filter(|s| is_number(&written(m, Some(s), whole)))?;
     match m.of(s, whole) {
         Value::Count(n) => i64::try_from(n).ok(),
         Value::Money(c) => c.map(|c| c.0),
@@ -307,6 +317,38 @@ impl PivotPage {
         order
     }
 
+    fn title(&self, choices: &Choices) -> String {
+        let Picks { rows, cols, measure, .. } = self.picks;
+        let by = cols.map(|c| format!(" and {}", field_name(c, choices).to_lowercase())).unwrap_or_default();
+        format!("{} by {}{by}", measure_name(measure), field_name(rows, choices).to_lowercase())
+    }
+
+    /// Every cell, for a file. The first row is the total.
+    fn sheet(
+        &self,
+        order: &[usize],
+        columns: &[Option<usize>],
+        choices: &Choices,
+    ) -> (Vec<osd_export::Col>, Vec<Vec<Shown>>) {
+        let measure = self.picks.measure;
+        let about = catch::col(measure_name(measure), true, measure_help(measure)).meaning;
+        let field = field_name(self.picks.rows, choices);
+        let first = format!("Each row is one {}.", field.to_lowercase());
+        let mut cols = vec![catch::col_of(field, false, first, "Records with the same answer are put together.")];
+        cols.extend(columns.iter().map(|c| {
+            let name = c.map_or("Total".to_owned(), |c| group_name(&self.pivot.cols[c].group, false, choices));
+            let what =
+                format!("{} for {}. {}", measure_name(measure), c.map_or("the whole row", |_| &name), about.what);
+            catch::col_of(&name, true, what, &about.how)
+        }));
+        let line = |row: Option<usize>| {
+            let name = row.map_or("Total".to_owned(), |r| group_name(&self.pivot.rows[r].group, false, choices));
+            let cells = columns.iter().map(|c| written(measure, self.cell(row, *c), &self.pivot.whole));
+            std::iter::once(Shown::Text(name)).chain(cells).collect()
+        };
+        (cols, std::iter::once(None).chain(order.iter().copied().map(Some)).map(line).collect())
+    }
+
     /// Only the cells on screen are drawn, so any size stays quick.
     fn table(&mut self, ui: &mut Ui, choices: &Choices) -> Option<Go> {
         const ROW: f32 = 24.0;
@@ -335,6 +377,8 @@ impl PivotPage {
         } else {
             Vec::new()
         };
+        catch::name(self.title(choices));
+        catch::table(|| self.sheet(&order, &columns, choices));
         let ink = marks(ui);
         let mut go = None;
         let mut sort = None;
@@ -360,7 +404,9 @@ impl PivotPage {
             let mut show_cell = |ui: &mut Ui, place: Rect, row: Option<usize>, column: usize, clip: Rect| {
                 let col = columns[column];
                 let s = self.cell(row, col);
-                let (text, amount, is_number) = written(measure, s, &self.pivot.whole);
+                let value = written(measure, s, &self.pivot.whole);
+                let (text, is_number) = (value.text(), is_number(&value));
+                let amount = if let Shown::Money(c) = value { c } else { Cents::ZERO };
                 let paint = ui.painter().with_clip_rect(clip);
                 if is_number && row.is_some() && (col.is_some() || self.pivot.cols.is_empty()) && shaded {
                     let v = size(measure, s, &self.pivot.whole).unwrap_or(0);
@@ -515,10 +561,13 @@ impl PivotPage {
         let signed = matches!(measure, Measure::Net | Measure::Overs | Measure::Shorts | Measure::AverageOver)
             || matches!(measure, Measure::AverageShort | Measure::LargestOver | Measure::LargestShort);
         if self.pivot.cols.len() > MOST {
-            ui.label(format!(
-                "Showing the first {MOST} of {}. Filter to see the others, or swap rows and columns.",
-                count(self.pivot.cols.len() as u64)
-            ));
+            catch::label(
+                ui,
+                format!(
+                    "Showing the first {MOST} of {}. Filter to see the others, or swap rows and columns.",
+                    count(self.pivot.cols.len() as u64)
+                ),
+            );
         }
         // The same for every chart, so worked out once.
         let labels: Vec<_> =
@@ -527,7 +576,7 @@ impl PivotPage {
         let mut go = None;
         for col in &panels {
             // Charts far out of sight only take up their room.
-            if let Some(height) = size_of_one {
+            if let Some(height) = size_of_one.filter(|_| !catch::is_on()) {
                 let room = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
                 if !ui.clip_rect().expand(height).intersects(room) {
                     ui.allocate_space(room.size());
@@ -552,7 +601,7 @@ impl PivotPage {
                     match s {
                         None => tip += "\nNo records.",
                         Some(s) => {
-                            let (text, ..) = written(measure, Some(s), &self.pivot.whole);
+                            let text = written(measure, Some(s), &self.pivot.whole).text();
                             tip += &format!("\n{}: {text}\n{}", measure_name(measure), told(s));
                         }
                     }
@@ -576,6 +625,8 @@ impl PivotPage {
                 values: look == Look::Bars && columns.len() <= 12,
                 joined: look == Look::Line,
                 scale: Some(scale),
+                listed: false,
+                what: measure_help(measure),
             }
             .show(ui);
             if let Some(row) = opened.and_then(|i| order[i].1).filter(|r| self.cell(Some(*r), *col).is_some()) {

@@ -2,6 +2,8 @@
 
 use eframe::egui::{self, Color32, Ui};
 use osd_engine::Cents;
+use osd_export::Value;
+pub use osd_export::words::{count, money, percent, rate_text};
 
 pub fn set_look(ctx: &egui::Context) {
     add_windows_font(ctx);
@@ -43,26 +45,6 @@ pub fn amount_color(ui: &Ui, amount: Cents) -> Color32 {
         (true, true) => Color32::from_rgb(255, 138, 128),
         (true, false) => Color32::from_rgb(179, 38, 30),
     }
-}
-
-pub fn count(n: u64) -> String {
-    // Money already has thousands separators, so borrow them.
-    let text = Cents(n as i64 * 100).to_string();
-    text.trim_end_matches(".00").to_owned()
-}
-
-/// `12.3%`, with more places for small shares so they do not all read 0.0%.
-pub fn percent(share: Option<f64>) -> String {
-    match share {
-        None => "—".to_owned(),
-        Some(s) if s != 0.0 && s.abs() < 0.01 => format!("{:.3}%", s * 100.0),
-        Some(s) => format!("{:.1}%", s * 100.0),
-    }
-}
-
-/// Money without `.00`, for chart scales.
-pub fn money(amount: Cents) -> String {
-    amount.to_string().replace(".00", "")
 }
 
 /// Colors inside charts. Reds and blues are ones people with color blindness
@@ -125,4 +107,13 @@ pub fn scrolled<R>(ui: &mut Ui, name: impl egui::AsIdSalt, content: impl FnOnce(
         out
     };
     egui::ScrollArea::vertical().id_salt(name).auto_shrink(false).show(ui, page).inner
+}
+
+/// Writes one value of a table that is drawn by hand.
+pub fn written(ui: &mut Ui, v: &Value) -> egui::Response {
+    match v {
+        Value::Money(c) => ui.colored_label(amount_color(ui, *c), v.text()),
+        Value::Few => ui.weak(v.text()),
+        _ => ui.label(v.text()),
+    }
 }

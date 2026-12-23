@@ -1,4 +1,6 @@
+use crate::catch::{self, Seen};
 use crate::documents::{Checked as TableChecked, Loader};
+use crate::export::{self, Export};
 use crate::folder;
 use crate::importing::{Ask, ReadFiles, remove_sample};
 use crate::job::Job;
@@ -13,9 +15,10 @@ use crate::wizard::{Checked, Wizard};
 use eframe::egui::{self, RichText, Theme, Ui};
 use osd_engine::Books;
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
+use osd_export::Report;
 use osd_storage::{
-    BatchKind, Changes, DataKey, Db, DocumentRow, FILE_NAME, Import, ImportRow, PersonRow, State, StorageError, Store,
-    look, settle,
+    Backup, BatchKind, Changes, DataKey, Db, DocumentRow, FILE_NAME, Import, ImportRow, PersonRow, State, StorageError,
+    Store, look, settle, today,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -40,6 +43,7 @@ pub enum Page {
     Compare,
     Pivot,
     Flags,
+    Reports,
     Table,
     Notes,
     Counts,
@@ -48,6 +52,39 @@ pub enum Page {
     Imports,
     People,
     Settings,
+}
+
+const PAGES: [(Page, &str); 19] = [
+    (Page::Home, "Home"),
+    (Page::Attendants, "Attendants"),
+    (Page::Sites, "Sites"),
+    (Page::Lens(lens::Page::Trends), "Trends"),
+    (Page::Lens(lens::Page::Calendar), "Calendar"),
+    (Page::Lens(lens::Page::Patterns), "Patterns"),
+    (Page::Lens(lens::Page::Distribution), "Distribution"),
+    (Page::Compare, "Compare"),
+    (Page::Pivot, "Pivot builder"),
+    (Page::Flags, "Flags"),
+    (Page::Reports, "Reports"),
+    (Page::Table, "Data table"),
+    (Page::Notes, "Notes"),
+    (Page::Counts, "Transactions"),
+    (Page::Documents, "Documents"),
+    (Page::Fields, "Own fields"),
+    (Page::Imports, "Imports"),
+    (Page::People, "Names"),
+    (Page::Settings, "Settings"),
+];
+
+impl Page {
+    pub fn name(self) -> &'static str {
+        PAGES.iter().find(|(p, _)| *p == self).map_or("", |(_, name)| name)
+    }
+
+    /// The filters above work on it.
+    fn is_view(self) -> bool {
+        !matches!(self, Page::Imports | Page::People | Page::Documents | Page::Fields | Page::Settings)
+    }
 }
 
 /// What a finished job hands back.
@@ -69,6 +106,12 @@ pub(crate) enum Done {
     /// New keys, to show the recovery key.
     Fresh(Box<Fresh>),
     KeysChanged(&'static str),
+    /// Files were saved, or not, and this says so. The database is as it was.
+    Saved(String),
+    /// A backup the user may want to restore.
+    Found(Box<Backup>),
+    /// It can be opened, with this key if it is locked.
+    CanRestore(Option<DataKey>),
     /// The password was right, so encryption can be turned off.
     TurnOff(DataKey),
     /// The database was opened again, and this says why.
@@ -146,6 +189,10 @@ pub struct Dashboard {
     pub(crate) page: Page,
     pub(crate) problem: Option<String>,
     pub(crate) ask: Option<Ask>,
+    /// What to save once the user has said where.
+    pub(crate) pending: Option<Export>,
+    /// What the page on screen has to export.
+    seen: Seen,
     pub(crate) wizard: Option<Box<Wizard>>,
     imports: ImportsPage,
     people: PeoplePage,
@@ -178,6 +225,8 @@ impl Dashboard {
             page: Page::Home,
             problem: None,
             ask: None,
+            pending: None,
+            seen: Seen::default(),
             wizard: None,
             imports: ImportsPage::default(),
             people: PeoplePage::default(),
@@ -208,6 +257,11 @@ impl Dashboard {
     pub fn with_lock_after(mut self, wait: Duration) -> Dashboard {
         self.lock_test = Some(wait);
         self
+    }
+
+    /// What is waiting for the user to say where to save it.
+    pub fn waiting(&self) -> Option<&Report> {
+        self.pending.as_ref().map(|e| &e.report)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -246,6 +300,7 @@ impl Dashboard {
             let rules = s.store.setting(RULES).ok().flatten();
             self.views.flags.rules = rules.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
             self.views.docs = Arc::clone(&s.documents);
+            self.views.spellings = spellings(&s.people);
             self.views.new_books(&s.books, &s.saved);
         }
         self.read_wait(wait);
@@ -301,14 +356,13 @@ impl Dashboard {
 
     fn show_ready(&mut self, ui: &mut Ui) {
         let side = egui::Panel::left("views").resizable(false).exact_size(190.0);
-        if let Some(action) = side.show(ui, |ui| self.show_sidebar(ui)).inner {
+        let (mut picked, mut files) = (None, Vec::new());
+        if let Some(action) = side.show(ui, |ui| self.show_sidebar(ui, &mut picked)).inner {
             self.run_shelf(action);
             ui.ctx().request_repaint();
         }
         self.show_messages(ui);
-        let is_view =
-            !matches!(self.page, Page::Imports | Page::People | Page::Documents | Page::Fields | Page::Settings);
-        if is_view
+        if self.page.is_view()
             && let Stage::Ready(s) = &self.stage
             && !s.books.records.is_empty()
         {
@@ -318,6 +372,12 @@ impl Dashboard {
         self.views.busy = busy;
         let (mut go, mut remove) = (None, false);
         let ctx = ui.ctx().clone();
+        let page = self.page;
+        if let Stage::Ready(s) = &self.stage {
+            let facts = picked.map(|_| self.views.facts(page, &s.books));
+            files = facts.as_ref().filter(|_| page.is_view()).map(|f| f.files.clone()).unwrap_or_default();
+            catch::begin(self.views.title(page), facts);
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if self.page == Page::Settings {
                 return self.show_settings(ui);
@@ -362,17 +422,13 @@ impl Dashboard {
                         self.unsaved.insert(RULES, json);
                     }
                 }
+                Page::Reports => go = self.views.show_reports(ui, &s.books),
                 Page::Table => {
                     let back = self.came_from.map(|p| match p {
                         Page::Attendants => "the attendant",
                         Page::Sites => "the site",
-                        Page::Lens(page) => page.name(),
-                        Page::Compare => "Compare",
                         Page::Pivot => "the pivot builder",
-                        Page::Flags => "Flags",
-                        Page::Notes => "Notes",
-                        Page::Counts => "Transactions",
-                        _ => "Home",
+                        page => page.name(),
                     });
                     let (to, hidden) = self.views.show_table(ui, &s.books, back);
                     go = to;
@@ -382,6 +438,15 @@ impl Dashboard {
                 }
             }
         });
+        let (parts, seen) = catch::end();
+        self.seen = seen;
+        if let Some(kind) = picked {
+            let mut about = if page.is_view() { self.views.about() } else { Vec::new() };
+            about.retain(|t| !t.is_empty());
+            let title = self.views.title(page);
+            let sources = std::mem::take(&mut files);
+            self.offer(Export { kind, report: Report { title, about, parts, sources, ..Report::default() } });
+        }
         if remove {
             self.remove_sample(&ctx);
         }
@@ -391,7 +456,15 @@ impl Dashboard {
         }
     }
 
-    fn show_sidebar(&mut self, ui: &mut Ui) -> Option<Action> {
+    /// Asks where to save it.
+    pub(crate) fn offer(&mut self, mut e: Export) {
+        e.report.about.push(format!("Saved from the Overs and Shorts Data Dashboard on {}.", today()));
+        self.problem = None;
+        self.pending = Some(e);
+        self.ask = Some(Ask::Export);
+    }
+
+    fn show_sidebar(&mut self, ui: &mut Ui, picked: &mut Option<export::Kind>) -> Option<Action> {
         let footer = egui::Panel::bottom("version").resizable(false).show_separator_line(false);
         footer.frame(egui::Frame::NONE).show(ui, |ui| {
             ui.add_space(6.0);
@@ -415,29 +488,11 @@ impl Dashboard {
         let mut action = None;
         if matches!(&self.stage, Stage::Ready(s) if !s.books.records.is_empty()) {
             action = self.views.shelf.show(ui, self.job.is_some());
+            *picked = export::show_menu(ui, self.seen, self.page, self.job.is_some());
             ui.add_space(4.0);
         }
         scrolled(ui, "sidebar", |ui| {
-            for (page, name) in [
-                (Page::Home, "Home"),
-                (Page::Attendants, "Attendants"),
-                (Page::Sites, "Sites"),
-                (Page::Lens(lens::Page::Trends), "Trends"),
-                (Page::Lens(lens::Page::Calendar), "Calendar"),
-                (Page::Lens(lens::Page::Patterns), "Patterns"),
-                (Page::Lens(lens::Page::Distribution), "Distribution"),
-                (Page::Compare, "Compare"),
-                (Page::Pivot, "Pivot builder"),
-                (Page::Flags, "Flags"),
-                (Page::Table, "Data table"),
-                (Page::Notes, "Notes"),
-                (Page::Counts, "Transactions"),
-                (Page::Documents, "Documents"),
-                (Page::Fields, "Own fields"),
-                (Page::Imports, "Imports"),
-                (Page::People, "Names"),
-                (Page::Settings, "Settings"),
-            ] {
+            for (page, name) in PAGES {
                 if ui.selectable_label(self.page == page, name).clicked() {
                     if self.page != page {
                         self.problem = None;
@@ -455,6 +510,7 @@ impl Dashboard {
 
     fn follow(&mut self, go: Go, ctx: &egui::Context) {
         let go = match go {
+            Go::Export(e) => return self.offer(*e),
             Go::Edit(edits) => return self.run_edits(edits),
             Go::Attach(about) => {
                 self.ask = Some(Ask::Documents(about));
@@ -574,6 +630,10 @@ impl Dashboard {
             if ui.add_enabled(free, egui::Button::new("Load sample data")).clicked() {
                 self.load_sample(ui.ctx());
             }
+            ui.add_space(4.0);
+            if ui.add_enabled(free, egui::Button::new("Restore a backup…")).clicked() {
+                self.offer_restore();
+            }
             if matches!(&self.stage, Stage::Ready(s) if !s.db.is_encrypted()) {
                 ui.add_space(24.0);
                 ui.label("If other people can use this PC, you can lock your data with a password. You can also do this later, in Settings.");
@@ -634,6 +694,12 @@ impl Dashboard {
                 return;
             }
             Ok(Done::Fresh(fresh)) => return self.show_fresh(fresh, ctx),
+            Ok(Done::Saved(said)) => {
+                self.problem = Some(said);
+                return;
+            }
+            Ok(Done::Found(b)) => return self.show_backup(b),
+            Ok(Done::CanRestore(key)) => return self.restore(key, ctx),
             Ok(Done::TurnOff(key)) => return self.turn_off(key, ctx),
             Ok(Done::KeysChanged(said)) => {
                 self.keys_changed(ctx);
@@ -680,6 +746,7 @@ impl Dashboard {
         }
         self.came_from = None;
         self.views.docs = Arc::clone(&s.documents);
+        self.views.spellings = spellings(&s.people);
         self.views.new_books(&s.books, &s.saved);
     }
 
@@ -694,6 +761,11 @@ impl Dashboard {
             }
         }
     }
+}
+
+/// Each spelling, and the name it counts as.
+fn spellings(people: &[PersonRow]) -> Vec<(String, String)> {
+    people.iter().map(|p| (p.name.clone(), p.joined_to.as_ref().map_or(&p.name, |(name, _)| name).clone())).collect()
 }
 
 fn open_folder(dir: &Path) -> (Stage, Option<File>) {

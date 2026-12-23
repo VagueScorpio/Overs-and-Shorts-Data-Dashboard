@@ -71,6 +71,8 @@ fn load_look_and_remove() {
     assert!(w.query_all_by_label_contains("Synthetic 2024.xlsx").count() > 5);
     shot(&mut w, "3-table-light.png");
 
+    w.get_by_label("Home").scroll_to_me();
+    w.run();
     w.get_by_label("Home").click();
     w.run();
     w.get_by_label("Remove sample data").click();

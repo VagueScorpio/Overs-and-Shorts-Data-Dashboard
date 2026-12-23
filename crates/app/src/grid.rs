@@ -1,11 +1,12 @@
 //! A table that sorts, scrolls and stays quick at any length.
 
-use crate::log::rate_text;
-use crate::look::{amount_color, count, percent};
+use crate::catch;
+use crate::look::amount_color;
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Align, Color32, Key, Layout, Sense, Ui, UiBuilder};
 use egui_extras::{Column, TableBuilder};
 use osd_engine::Cents;
+use osd_export::Value;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
@@ -32,6 +33,22 @@ enum SortKey {
 }
 
 impl Cell<'_> {
+    /// The same value for a file.
+    pub fn value(&self) -> Value {
+        match self {
+            Cell::Text(t) => Value::Text(t.to_string()),
+            Cell::Day(d) => Value::Day(*d),
+            // A whole day is a date in Excel too. A month is words.
+            Cell::Dated(d, t) if Value::Day(*d).text() == *t => Value::Day(*d),
+            Cell::Dated(_, t) => Value::Text(t.clone()),
+            Cell::Money(c) => Value::Money(*c),
+            Cell::Count(n) => Value::Count(*n),
+            Cell::Share(s) => Value::Share(*s),
+            Cell::Rate(r) => Value::Rate(*r),
+            Cell::Few => Value::Few,
+        }
+    }
+
     fn key(&self) -> SortKey {
         match self {
             Cell::Text(t) if t.is_empty() => SortKey::Empty,
@@ -160,6 +177,10 @@ impl Grid {
         cell: impl Fn(usize, &str) -> Cell<'a>,
     ) -> Option<usize> {
         self.sort_rows(version, cols, rows, &cell);
+        catch::table(|| {
+            let line = |r: &usize| cols.iter().map(|c| cell(*r, c.name).value()).collect();
+            (cols.iter().map(|c| catch::col(c.name, c.number, c.help)).collect(), self.order.iter().map(line).collect())
+        });
         let target = self.target(ui);
         // Shorts end in a parenthesis. Leave other numbers the same room, so the
         // decimal points line up.
@@ -233,7 +254,7 @@ impl Grid {
                                             && let Some(help) = open
                                         {
                                             // A real button, so the keyboard can reach it too.
-                                            if ui.link(text_of(&value)).on_hover_text(help).clicked() {
+                                            if ui.link(value.value().text()).on_hover_text(help).clicked() {
                                                 clicked = Some(r);
                                             }
                                         } else {
@@ -278,21 +299,8 @@ impl Grid {
     }
 }
 
-fn text_of(cell: &Cell<'_>) -> String {
-    match cell {
-        Cell::Text(t) => t.to_string(),
-        Cell::Day(d) => d.format("%a %b %-d, %Y").to_string(),
-        Cell::Dated(_, t) => t.clone(),
-        Cell::Money(c) => c.to_string(),
-        Cell::Count(n) => count(*n),
-        Cell::Share(s) => percent(*s),
-        Cell::Rate(r) => rate_text(*r),
-        Cell::Few => "Not enough data".to_owned(),
-    }
-}
-
 fn show_cell(ui: &mut Ui, cell: &Cell<'_>, number: bool, bracket: f32) {
-    let text = text_of(cell);
+    let text = cell.value().text();
     if !number {
         let long = matches!(cell, Cell::Text(_));
         let label = ui.add(egui::Label::new(&text).truncate());

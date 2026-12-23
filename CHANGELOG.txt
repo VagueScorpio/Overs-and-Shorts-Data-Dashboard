@@ -10,6 +10,7 @@ TABLE OF CONTENTS
      (December 23, 2026)
   7. Version 1.6 - Scanned page reader (December 23, 2026)
   8. Version 1.7 - Optional encryption (December 23, 2026)
+  9. Version 1.8 - Exports, reports and backup (December 23, 2026)
 
 
 ================================================================
@@ -391,3 +392,72 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.7.md.
+
+
+================================================================
+9. VERSION 1.8 - EXPORTS, REPORTS AND BACKUP (December 23, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - From 1.6 or 1.7: nothing special. The database is the same.
+  - From 1.5 or earlier: copy your "data" folder first, as for 1.6.
+
+WHAT CHANGED
+  - Export, above the list of pages, saves the page on screen. Tables become
+    Excel or CSV files with every row, not just the ones in sight. Charts
+    become PNG or SVG files. A page becomes a PDF, Word or Markdown file.
+  - A new Reports page makes a whole report on everyone, a site or an
+    attendant. You tick what goes in, and see it before you save it.
+  - Each PDF, Word and Markdown file gets a second file, the Legend. Figures
+    carry a marker such as [A1]. The Legend says what each one means, how it
+    was worked out and where it came from. PDF pages also have a short key at
+    the bottom.
+  - "Report to share with one attendant" shows one person their own figures
+    beside the site average, with no other names and no flags.
+  - Settings can save a full backup as one zip, and restore one. You see what
+    is in a backup before anything is replaced.
+  - A backup of encrypted data is encrypted too. If your data is not, you can
+    give the backup a password of its own.
+
+WHY
+  - Figures are often needed outside the app: for a meeting, for one person,
+    or for a spreadsheet.
+  - One copy of anything is one accident away from none.
+
+HOW
+  - Every table, chart and number passes a collector on its way to the screen,
+    like goods past a scale at the door. An export keeps what passes. So a
+    file cannot differ from the page it came from.
+  - Files are made in memory and then put in place whole. If you cancel, no
+    half file stays, and an older file with the same name is left alone.
+  - The app never saves exports in its own data folder. With encryption on,
+    a readable file there would be a hole in the safe.
+  - Excel files hold real numbers and dates. Text that looks like a formula
+    stays text, so it cannot run.
+  - A shared report is built from that person's own records and a site total.
+    It does not start from a full report with names crossed out. Its site
+    average is left out when fewer than three other people have figures there,
+    because their amounts could be worked out from it.
+  - Comments and notes stay out of a shared report unless you tick them. Any
+    that hold a word from another known name are left out and counted.
+  - A backup is checked in full before it replaces anything. What was there is
+    first saved in "backups" inside the data folder. The swap is the same
+    careful one that encryption uses.
+  - Three parts differ from the first plan. PDF files are made with "krilla",
+    which places text and charts more exactly than "printpdf". Word files are
+    written directly, without "docx-rs". Backups use the app's own proven
+    encryption, not the password feature of zip files.
+
+LIMITS
+  - Exported files can be read by anyone who has them. The app says so.
+  - The app cannot spot a nickname, or a story about someone, in a comment.
+    Read a shared report before you send it.
+  - A PDF, Word or Markdown table stops at 5,000 rows and says so. Excel and
+    CSV files have every row.
+  - A backup's own password has no recovery key. If it is lost, that backup
+    cannot be opened.
+  - A backup of encrypted data opens with the password from the day it was
+    made, not a later one.
+
+TESTING
+  - See docs/TEST-NOTES-v1.8.md.

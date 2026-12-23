@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 osd-engine.workspace = true
+osd-export.workspace = true
 osd-import.workspace = true
 osd-scan.workspace = true
 osd-storage.workspace = true

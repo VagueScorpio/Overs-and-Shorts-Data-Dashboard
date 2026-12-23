@@ -303,6 +303,8 @@ fn names_are_asked_about_joined_and_separated() {
     press(&mut w, "See what will change");
     press_button(&mut w, "Import");
 
+    w.get_by_label("Names").scroll_to_me();
+    w.run();
     press(&mut w, "Names");
     assert!(sees(&w, "Birch Samplefeild"));
     w.get_all_by_label("Same person as…").nth(1).unwrap().click();

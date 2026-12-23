@@ -1,6 +1,7 @@
 //! The import wizard: show how the sheet is laid out, check it, bring it in.
 //! It draws and remembers choices. The dashboard does the actual work.
 
+use crate::catch;
 use crate::look::{amount_color, count};
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Ui, pos2, vec2};
 use osd_import::{
@@ -931,6 +932,20 @@ pub fn show_issues(ui: &mut Ui, issues: &[osd_import::Issue], level: &mut Option
     });
     let one_file = issues.windows(2).all(|w| w[0].file == w[1].file);
     let shown: Vec<_> = issues.iter().filter(|i| level.is_none_or(|l| l == i.level)).collect();
+    let place_of = |i: &osd_import::Issue, skip: usize| {
+        let place = [&i.file, &i.tab, &i.cell].into_iter().map(String::as_str).filter(|p| !p.is_empty());
+        let place: Vec<&str> = place.collect();
+        place[skip.min(place.len().saturating_sub(1))..].join(" › ")
+    };
+    let name_of = |i: &osd_import::Issue| names.iter().find(|n| n.0 == i.level).map_or("", |n| n.1);
+    catch::name("What the checks found");
+    catch::table(|| {
+        let line = |i: &&osd_import::Issue| {
+            vec![name_of(i).into(), osd_export::Value::Text(place_of(i, 0)), i.text.as_str().into()]
+        };
+        let cols = ["Result", "Place", "What was found"].map(|n| catch::col(n, false, ""));
+        (cols.into(), shown.iter().map(line).collect())
+    });
     let height = ui.text_style_height(&egui::TextStyle::Body);
     let tall = (shown.len() as f32 * (height + ui.spacing().item_spacing.y) + 16.0).min(320.0);
     egui::ScrollArea::both()
@@ -940,11 +955,7 @@ pub fn show_issues(ui: &mut Ui, issues: &[osd_import::Issue], level: &mut Option
         .auto_shrink([false, true])
         .show_rows(ui, height, shown.len(), |ui, rows| {
             for i in &shown[rows] {
-                let place: Vec<&str> =
-                    [&i.file, &i.tab, &i.cell].into_iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
-                let skip = usize::from(one_file && place.len() > 1);
-                let place = place[skip..].join(" › ");
-                let name = names.iter().find(|n| n.0 == i.level).map_or("", |n| n.1);
+                let (place, name) = (place_of(i, usize::from(one_file)), name_of(i));
                 ui.horizontal(|ui| {
                     let color = match i.level {
                         Level::Blocker => ui.visuals().error_fg_color,

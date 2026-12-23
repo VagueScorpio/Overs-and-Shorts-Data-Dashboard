@@ -3,6 +3,7 @@
 //! Each chart is one stop for the Tab key. The arrow keys move along it and
 //! Enter opens what is marked, the same as pointing and clicking.
 
+use crate::catch;
 use crate::look::{Marks, amount_color, count, marks, money};
 use chrono::{Datelike, Days, NaiveDate};
 use eframe::egui::{
@@ -10,6 +11,8 @@ use eframe::egui::{
     WidgetInfo, pos2, vec2,
 };
 use osd_engine::{Cents, Spread};
+use osd_export::{Bar, Bars, Drawing, round_step};
+pub use osd_export::{Ink, Shade, Unit};
 
 const SMALL: FontId = FontId::proportional(12.0);
 
@@ -68,27 +71,6 @@ fn aim(
     Aim { at, opened }
 }
 
-/// Colors for a chart's bars.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Ink {
-    /// Overs plain and shorts red, as everywhere in the app.
-    OverShort,
-    /// One color, for sizes and counts.
-    Plain,
-}
-
-/// What the numbers in a chart are.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Unit {
-    Count,
-    /// In cents.
-    Money,
-    /// In hundredths of a percent.
-    Percent,
-    /// In hundredths.
-    Rate,
-}
-
 pub struct Column {
     /// Under the bar, when there is room.
     pub label: String,
@@ -118,13 +100,10 @@ pub struct Columns<'a> {
     pub joined: bool,
     /// The lowest and highest value to leave room for, so charts can match.
     pub scale: Option<(i64, i64)>,
-}
-
-/// A round number at or above `rough`: 1, 2 or 5 and zeros.
-fn round_step(rough: f64, least: f64) -> f64 {
-    let rough = rough.max(least);
-    let power = 10f64.powf(rough.log10().floor());
-    [1.0, 2.0, 5.0, 10.0].map(|n| n * power).into_iter().find(|s| *s >= rough * 0.999).unwrap_or(rough)
+    /// A table on the same page has the same figures.
+    pub listed: bool,
+    /// What it shows, for the Legend.
+    pub what: &'a str,
 }
 
 fn text_width(ui: &Ui, text: &str) -> f32 {
@@ -134,15 +113,6 @@ fn text_width(ui: &Ui, text: &str) -> f32 {
 fn crisp(ui: &Ui, y: f32) -> f32 {
     let scale = ui.pixels_per_point();
     ((y * scale).floor() + 0.5) / scale
-}
-
-fn number(value: i64, unit: Unit) -> String {
-    match unit {
-        Unit::Money => money(Cents(value)),
-        Unit::Count => count(value.unsigned_abs()),
-        Unit::Percent => format!("{}%", value as f64 / 100.0),
-        Unit::Rate => format!("{}", value as f64 / 100.0),
-    }
 }
 
 /// A row of small samples that say what each color means.
@@ -162,8 +132,22 @@ pub fn legend(ui: &mut Ui, items: &[(Color32, bool, &str)]) {
 }
 
 impl Columns<'_> {
+    fn drawing(&self) -> Bars {
+        let bar = |c: &Column| Bar { label: c.label.clone(), up: c.up, down: c.down, red: c.red, known: c.known };
+        Bars {
+            bars: self.columns.iter().map(bar).collect(),
+            line: self.line.map(|(name, line)| (name.to_owned(), line.to_vec())),
+            ink: self.ink,
+            unit: self.unit,
+            values: self.values,
+            joined: self.joined,
+            scale: self.scale,
+        }
+    }
+
     /// Returns the bar the user opened.
     pub fn show(self, ui: &mut Ui) -> Option<usize> {
+        catch::chart(self.name, self.listed, self.what, || Drawing::Bars(self.drawing()));
         let ink = marks(ui);
         if self.ink == Ink::OverShort {
             let mut items = vec![(ink.over, false, "Over"), (ink.short, false, "Short")];
@@ -180,7 +164,7 @@ impl Columns<'_> {
         let (first, last) = ((bottom / step).floor() as i64, ((top / step).ceil() as i64).max(1));
         let ticks: Vec<_> = (first..=last).map(|n| (n as f64 * step) as i64).collect();
         let (floor, ceiling) = (first as f64 * step, last as f64 * step);
-        let names: Vec<_> = ticks.iter().map(|t| number(*t, self.unit)).collect();
+        let names: Vec<_> = ticks.iter().map(|t| self.unit.write(*t)).collect();
         let axis = names.iter().map(|n| text_width(ui, n)).fold(0.0, f32::max) + 8.0;
         // Room for a value above the highest bar and below the lowest.
         let margin = if self.values { 18.0 } else { 8.0 };
@@ -270,7 +254,7 @@ impl Columns<'_> {
             }
             if self.values {
                 let text = |v: i64| {
-                    (number(v, self.unit), amount_color(ui, if self.unit == Unit::Money { Cents(v) } else { Cents(0) }))
+                    (self.unit.write(v), amount_color(ui, if self.unit == Unit::Money { Cents(v) } else { Cents(0) }))
                 };
                 if c.up > 0 || c.down == 0 {
                     let (t, color) = text(c.up);
@@ -338,27 +322,13 @@ fn unknown(paint: &egui::Painter, rect: Rect, ink: &Marks) {
     }
 }
 
-/// How dark a day's square is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Shade {
-    /// No file covers the day.
-    Unknown,
-    Zero,
-    /// Counts up from 0 for the smallest.
-    Over(usize),
-    Short(usize),
-    Size(usize),
-}
-
-impl Shade {
-    pub fn color(self, ink: &Marks) -> Color32 {
-        match self {
-            Shade::Unknown => Color32::TRANSPARENT,
-            Shade::Zero => ink.zero,
-            Shade::Over(n) => ink.overs[n.min(3)],
-            Shade::Short(n) => ink.shorts[n.min(3)],
-            Shade::Size(n) => ink.sizes[n.min(3)],
-        }
+fn color(shade: Shade, ink: &Marks) -> Color32 {
+    match shade {
+        Shade::Unknown => Color32::TRANSPARENT,
+        Shade::Zero => ink.zero,
+        Shade::Over(n) => ink.overs[n.min(3)],
+        Shade::Short(n) => ink.shorts[n.min(3)],
+        Shade::Size(n) => ink.sizes[n.min(3)],
     }
 }
 
@@ -366,7 +336,7 @@ pub fn square(paint: &egui::Painter, rect: Rect, shade: Shade, ink: &Marks) {
     if shade == Shade::Unknown {
         paint.rect_stroke(rect, 2.0, Stroke::new(1.0, ink.grid), StrokeKind::Inside);
     } else {
-        paint.rect_filled(rect, 2.0, shade.color(ink));
+        paint.rect_filled(rect, 2.0, color(shade, ink));
     }
 }
 
@@ -506,18 +476,4 @@ pub fn boxes(ui: &mut Ui, name: &str, rows: &[BoxRow]) -> Option<usize> {
         }
     }
     aim.opened
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn round_steps() {
-        for (rough, least, want) in
-            [(3.2, 1.0, 5.0), (0.0, 1.0, 1.0), (10.0, 1.0, 10.0), (101.0, 1.0, 200.0), (7e6, 10.0, 1e7)]
-        {
-            assert_eq!(round_step(rough, least), want, "{rough}");
-        }
-    }
 }

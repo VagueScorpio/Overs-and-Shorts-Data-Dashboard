@@ -1,15 +1,17 @@
 //! Puts attendants, sites or periods side by side.
 
+use crate::catch;
 use crate::charts::{Column, Columns, Ink, Unit};
 use crate::filters::{Choices, menu, text_limit};
 use crate::lens::{right, told};
-use crate::log::{OF_VOLUME, PER_HUNDRED, rate_text};
-use crate::look::{amount_color, count, percent, scrolled};
+use crate::log::{OF_VOLUME, PER_HUNDRED};
+use crate::look::{amount_color, count, scrolled, written};
 use crate::saved::Named;
 use crate::views::{ENOUGH, ERROR_SHARE, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 use osd_engine::{Books, Cents, Filter, Kind, Period, Summary, Takings, change, read_date};
+use osd_export::Value;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,14 +56,8 @@ struct Item {
     takings: Takings,
 }
 
-#[derive(Clone, Copy)]
-enum Value {
-    Count(u64),
-    Money(Option<Cents>),
-    Share(Option<f64>),
-    Rate(Option<f64>),
-    /// Too few errors for a rate.
-    Few,
+fn maybe(c: Option<Cents>) -> Value {
+    c.map_or("None".into(), Value::Money)
 }
 
 struct Row {
@@ -97,39 +93,39 @@ const ROWS: [Row; 14] = {
         row(
             "Total overs",
             "All the over amounts added up.",
-            |i| Value::Money(Some(i.sum.overs)),
+            |i| Value::Money(i.sum.overs),
             |_| Filter::kind(Kind::Overs),
         ),
         row(
             "Total shorts",
             "All the short amounts added up.",
-            |i| Value::Money(Some(i.sum.shorts)),
+            |i| Value::Money(i.sum.shorts),
             |_| Filter::kind(Kind::Shorts),
         ),
-        row("Net", NET, |i| Value::Money(Some(i.sum.net())), |_| Filter::kind(Kind::Errors)),
-        row("Gross", GROSS, |i| Value::Money(Some(i.sum.gross())), |_| Filter::kind(Kind::Errors)),
+        row("Net", NET, |i| Value::Money(i.sum.net()), |_| Filter::kind(Kind::Errors)),
+        row("Gross", GROSS, |i| Value::Money(i.sum.gross()), |_| Filter::kind(Kind::Errors)),
         row(
             "Average over",
             "Total overs divided by over days.",
-            |i| Value::Money(i.sum.average_over()),
+            |i| maybe(i.sum.average_over()),
             |_| Filter::kind(Kind::Overs),
         ),
         row(
             "Average short",
             "Total shorts divided by short days.",
-            |i| Value::Money(i.sum.average_short()),
+            |i| maybe(i.sum.average_short()),
             |_| Filter::kind(Kind::Shorts),
         ),
         row(
             "Largest over",
             "The biggest single over.",
-            |i| Value::Money(i.sum.largest_over),
+            |i| maybe(i.sum.largest_over),
             |i| exactly(Kind::Overs, i.sum.largest_over),
         ),
         row(
             "Largest short",
             "The biggest single short.",
-            |i| Value::Money(i.sum.largest_short),
+            |i| maybe(i.sum.largest_short),
             |i| exactly(Kind::Shorts, i.sum.largest_short),
         ),
         // Shown only for whole sites. Receipts cannot be split by attendant.
@@ -399,12 +395,12 @@ impl Compare {
     fn notes(&self, ui: &mut Ui) {
         let mut seen = false;
         for i in self.items.iter().filter(|i| i.days == 0) {
-            ui.label(format!("No comparison data available for {}.", i.name));
+            catch::label(ui, format!("No comparison data available for {}.", i.name));
             seen = true;
         }
         let days: Vec<_> = self.items.iter().map(|i| i.days).filter(|d| *d > 0).collect();
         if days.iter().any(|d| *d != days[0]) {
-            ui.label("These do not cover the same number of days, so read the totals with that in mind.");
+            catch::label(ui, "These do not cover the same number of days, so read the totals with that in mind.");
             seen = true;
         }
         if seen {
@@ -440,6 +436,8 @@ impl Compare {
             scale: None,
             height: 230.0,
             values: true,
+            listed: true,
+            what: "Overs go up and shorts go down, so neither hides the other.",
         }
         .show(ui)?;
         self.open(&self.items[i], "errors", Filter::kind(Kind::Errors))
@@ -450,9 +448,53 @@ impl Compare {
         Some(Go::Records(format!("{}, {what}", item.name), filters))
     }
 
+    /// The table for a file.
+    fn sheet(&self, rows: &[&Row]) -> (Vec<osd_export::Col>, Vec<Vec<Value>>) {
+        let told: Vec<_> = rows.iter().map(|r| format!("{}: {}", r.name, r.help)).collect();
+        let mut cols = vec![catch::col("Measure", false, &format!("{DAYS_HELP} {}", told.join(" ")))];
+        for (n, i) in self.items.iter().enumerate() {
+            let about = catch::col("Measure", true, "").meaning;
+            cols.push(catch::col_of(&i.name, true, format!("Figures for {}.", i.name), &about.how));
+            if n > 0 {
+                for (name, help) in [("Change", ""), ("% change", PERCENT)] {
+                    let mut col = catch::col(name, true, help);
+                    col.name = format!("{}: {}", i.name, name.to_lowercase());
+                    cols.push(col);
+                }
+            }
+        }
+        let mut days = vec!["Days in view".into()];
+        for (n, i) in self.items.iter().enumerate() {
+            days.push(Value::Count(i.days as u64));
+            days.extend(if n > 0 { vec!["".into(); 2] } else { Vec::new() });
+        }
+        let line = |row: &&Row| {
+            let mut out = vec![row.name.into()];
+            for (n, i) in self.items.iter().enumerate() {
+                out.push(row.value(i));
+                if n > 0 {
+                    out.extend(difference(row, &self.items[0], i));
+                }
+            }
+            out
+        };
+        (cols, std::iter::once(days).chain(rows.iter().map(line)).collect())
+    }
+
     fn table(&self, ui: &mut Ui, receipts: bool) -> Option<Go> {
         let mut go = None;
         ui.add_space(8.0);
+        let rows: Vec<&Row> = ROWS
+            .iter()
+            .filter(|r| match r.name {
+                "% of receipts" => receipts,
+                "Per 100 transactions" | "% of dollar volume" => {
+                    self.items.iter().any(|i| i.sum.rates != Default::default())
+                }
+                _ => true,
+            })
+            .collect();
+        catch::table(|| self.sheet(&rows));
         egui::ScrollArea::horizontal().show(ui, |ui| {
             egui::Grid::new("compare").striped(true).spacing([24.0, 7.0]).show(ui, |ui| {
                 ui.strong("Measure");
@@ -464,8 +506,7 @@ impl Compare {
                     }
                 }
                 ui.end_row();
-                ui.label("Days in view")
-                    .on_hover_text("Days a file covers. For an attendant, from their first record to their last.");
+                ui.label("Days in view").on_hover_text(DAYS_HELP);
                 for (n, i) in self.items.iter().enumerate() {
                     right(ui, |ui| ui.label(count(i.days as u64)));
                     if n > 0 {
@@ -474,13 +515,7 @@ impl Compare {
                     }
                 }
                 ui.end_row();
-                for row in ROWS.iter().filter(|r| match r.name {
-                    "% of receipts" => receipts,
-                    "Per 100 transactions" | "% of dollar volume" => {
-                        self.items.iter().any(|i| i.sum.rates != Default::default())
-                    }
-                    _ => true,
-                }) {
+                for row in rows {
                     ui.label(row.name).on_hover_text(row.help);
                     let base = &self.items[0];
                     for (n, i) in self.items.iter().enumerate() {
@@ -501,19 +536,20 @@ impl Compare {
 
 const PERCENT: &str = "How much bigger or smaller, by size. Going from (10.00) to (15.00) is +50%, because the shorts grew by half. A change from over to short has no percent.";
 
+const DAYS_HELP: &str = "Days a file covers. For an attendant, from their first record to their last.";
+
+impl Row {
+    fn value(&self, i: &Item) -> Value {
+        if i.days == 0 { "—".into() } else { (self.of)(i) }
+    }
+}
+
 /// Shows one number, and returns true if the user opened it.
 fn value(ui: &mut Ui, row: &Row, i: &Item) -> bool {
-    let (text, color) = match (row.of)(i) {
-        _ if i.days == 0 => ("—".to_owned(), None),
-        Value::Count(n) => (count(n), None),
-        Value::Money(Some(c)) => (c.to_string(), Some(c)),
-        Value::Money(None) => ("None".to_owned(), None),
-        Value::Share(s) => (percent(s), None),
-        Value::Rate(r) => (rate_text(r), None),
-        Value::Few => ("Not enough data".to_owned(), None),
-    };
-    let nothing = matches!(&text[..], "—" | "None" | "Not enough data");
-    let text = RichText::new(text).color(amount_color(ui, color.unwrap_or_default()));
+    let value = row.value(i);
+    let amount = if let Value::Money(c) = value { c } else { Cents::ZERO };
+    let nothing = matches!(value, Value::Text(_) | Value::Few | Value::Share(None) | Value::Rate(None));
+    let text = RichText::new(value.text()).color(amount_color(ui, amount));
     right(ui, |ui| {
         if nothing {
             ui.label(text);
@@ -528,35 +564,40 @@ fn value(ui: &mut Ui, row: &Row, i: &Item) -> bool {
     })
 }
 
-fn changes(ui: &mut Ui, row: &Row, base: &Item, i: &Item) {
+/// How far this is from the baseline, and in percent.
+fn difference(row: &Row, base: &Item, i: &Item) -> [Value; 2] {
     let known = base.days > 0 && i.days > 0;
-    let plus = |up: bool, text: String| if up { format!("+{text}") } else { text };
-    let (by, part, cents) = match ((row.of)(base), (row.of)(i)) {
-        _ if !known => (None, None, Cents::ZERO),
+    let plus = |up: bool, text: String| Value::Text(if up { format!("+{text}") } else { text });
+    let nothing = || Value::from("—");
+    let (by, part) = match (row.value(base), row.value(i)) {
+        _ if !known => (nothing(), None),
         (Value::Count(a), Value::Count(b)) => {
             let (by, part) = change(a as i64, b as i64);
-            let text = if by < 0 { format!("-{}", count(by.unsigned_abs())) } else { plus(by > 0, count(by as u64)) };
-            (Some(text), part, Cents::ZERO)
+            let size = count(by.unsigned_abs());
+            (if by < 0 { Value::Text(format!("-{size}")) } else { plus(by > 0, size) }, part)
         }
-        (Value::Money(Some(a)), Value::Money(Some(b))) => {
+        (Value::Money(a), Value::Money(b)) => {
             let (by, part) = change(a.0, b.0);
-            (Some(Cents(by).to_string()), part, Cents(by))
+            (Value::Money(Cents(by)), part)
         }
-        (Value::Share(Some(a)), Value::Share(Some(b))) => {
-            (Some(plus(b > a, format!("{:.3} points", (b - a) * 100.0))), None, Cents::ZERO)
-        }
+        (Value::Share(Some(a)), Value::Share(Some(b))) => (plus(b > a, format!("{:.3} points", (b - a) * 100.0)), None),
         (Value::Rate(Some(a)), Value::Rate(Some(b))) => {
-            let part = (a > 0.0).then(|| (b - a) / a);
-            (Some(plus(b > a, format!("{:.2}", b - a))), part, Cents::ZERO)
+            (plus(b > a, format!("{:.2}", b - a)), (a > 0.0).then(|| (b - a) / a))
         }
-        _ => (None, None, Cents::ZERO),
+        _ => (nothing(), None),
     };
-    right(ui, |ui| ui.colored_label(amount_color(ui, cents), by.unwrap_or_else(|| "—".to_owned())));
-    right(ui, |ui| match part {
-        _ if known && !(enough(&base.sum) && enough(&i.sum)) => ui.weak("Not enough data"),
-        Some(p) => ui.label(plus(p > 0.0, format!("{:.1}%", p * 100.0))),
-        None => ui.label("—"),
-    });
+    let part = match part {
+        _ if known && !(enough(&base.sum) && enough(&i.sum)) => Value::Few,
+        Some(p) => plus(p > 0.0, format!("{:.1}%", p * 100.0)),
+        None => nothing(),
+    };
+    [by, part]
+}
+
+fn changes(ui: &mut Ui, row: &Row, base: &Item, i: &Item) {
+    for v in difference(row, base, i) {
+        right(ui, |ui| written(ui, &v));
+    }
 }
 
 /// Keeps the order things were picked in.

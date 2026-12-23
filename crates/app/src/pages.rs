@@ -1,8 +1,11 @@
 //! The Imports and Names pages.
 
+use crate::catch;
 use crate::look::count;
+use crate::views::ERRORS;
 use crate::wizard::show_issues;
 use eframe::egui::{self, Ui};
+use osd_export::Value;
 use osd_import::{Level, issues_from_json};
 use osd_storage::{BatchKind, ImportRow, PersonRow};
 
@@ -34,6 +37,31 @@ impl ImportsPage {
             ui.weak("Nothing has been imported yet.");
             return action;
         }
+        catch::table(|| {
+            let cols = [
+                ("Files", false),
+                ("Imported", false),
+                ("Figures", true),
+                ("Comments", true),
+                ("First day", false),
+                ("Last day", false),
+            ];
+            let line = |i: &ImportRow| {
+                let files =
+                    if i.kind == BatchKind::Sample { "Made-up sample data".to_owned() } else { i.files.join(", ") };
+                let day = |d: Option<chrono::NaiveDate>| d.map_or("".into(), Value::Day);
+                let n = |v: i64| Value::Count(v.unsigned_abs());
+                vec![
+                    Value::Text(files),
+                    Value::Text(i.when.clone()),
+                    n(i.entries),
+                    n(i.comments),
+                    day(i.first),
+                    day(i.last),
+                ]
+            };
+            (cols.map(|(name, number)| catch::col(name, number, "")).into(), imports.iter().map(line).collect())
+        });
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for i in imports {
                 egui::Frame::group(ui.style()).inner_margin(12.0).show(ui, |ui| {
@@ -136,6 +164,21 @@ impl PeoplePage {
         let find = self.find.trim().to_lowercase();
         let hit = |t: &str| t.to_lowercase().contains(&find);
         let shown: Vec<_> = people.iter().filter(|p| hit(&p.name) || hit(&p.site)).collect();
+        catch::table(|| {
+            let cols = [
+                ("Name in the files", false, ""),
+                ("Site", false, ""),
+                ("Records", true, ""),
+                ("Errors", true, ERRORS),
+                ("Joined to", false, ""),
+            ];
+            let line = |p: &&PersonRow| {
+                let joined = p.joined_to.as_ref().map(|(name, site)| format!("{name} ({site})")).unwrap_or_default();
+                let n = |v: i64| Value::Count(v.unsigned_abs());
+                vec![p.name.as_str().into(), p.site.as_str().into(), n(p.records), n(p.errors), Value::Text(joined)]
+            };
+            (cols.map(|(name, number, help)| catch::col(name, number, help)).into(), shown.iter().map(line).collect())
+        });
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             egui::Grid::new("people").striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
                 for name in ["Name in the files", "Site", "Records", "Errors", ""] {

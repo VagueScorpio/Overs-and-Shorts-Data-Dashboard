@@ -1,16 +1,18 @@
 //! Trends, calendar, patterns and distribution, for whoever is in view.
 //! The same pages serve everyone together, one attendant, or one site.
 
+use crate::catch;
 use crate::charts::{self, BoxRow, Column, Columns, Ink, Shade, Unit, boxes, legend};
 use crate::filters::WEEKDAYS;
 use crate::grid::{Cell, Col, Grid};
-use crate::look::{amount_color, count, marks, money, percent, scrolled};
+use crate::look::{count, marks, money, percent, scrolled, written};
 use crate::views::{ENOUGH, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use chrono::{Datelike, NaiveDate};
 use eframe::egui::{self, Sense, Ui, vec2};
 use osd_engine::{
     Books, Cents, Filter, Kind, Period, Point, Slice, Split, Spread, Summary, View, bins, rolling, share,
 };
+use osd_export::{Boxes, Calendar, Day, Drawing, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -187,13 +189,15 @@ impl Lens {
         let average =
             if step == Period::Day && enough(&self.sum) { rolling(points, |s| measure.of(s)) } else { Vec::new() };
         if step == Period::Day {
-            ui.weak(if average.is_empty() {
+            let note = if average.is_empty() {
                 "The 7-day average needs at least 5 errors. Not enough data."
             } else if average.iter().all(Option::is_none) {
                 "The 7-day average needs seven days in a row, and the filter or the files leave gaps."
             } else {
                 "The line averages each day with the six before it. Days without errors count as zero."
-            });
+            };
+            catch::said(note);
+            ui.weak(note);
         }
         let columns: Vec<_> = points
             .iter()
@@ -234,6 +238,8 @@ impl Lens {
             scale: None,
             height: (room * 0.45).clamp(200.0, 360.0),
             values: false,
+            listed: true,
+            what: measure.help(),
         }
         .show(ui);
         ui.add_space(6.0);
@@ -289,30 +295,44 @@ impl Lens {
         let measure = choices.picks.shade;
         let cuts = quarters(squares.known.values().map(|s| measure.of(s).abs()));
         ui.add_space(4.0);
-        show_key(ui, measure, &cuts, squares.known.values().map(|s| measure.of(s).abs()).max().unwrap_or(0));
+        let key = key(measure, &cuts, squares.known.values().map(|s| measure.of(s).abs()).max().unwrap_or(0));
+        show_key(ui, measure, &key);
         let mut opened = None;
+        let shade = |d: NaiveDate| match squares.known.get(&d).map(|s| measure.of(s)) {
+            None => Shade::Unknown,
+            Some(0) => Shade::Zero,
+            Some(v) => {
+                let level = cuts.iter().filter(|c| v.abs() > **c).count();
+                match (measure, v < 0) {
+                    (Measure::Gross | Measure::Errors, _) => Shade::Size(level),
+                    (_, true) => Shade::Short(level),
+                    (_, false) => Shade::Over(level),
+                }
+            }
+        };
+        catch::chart(&format!("{} by day", measure.name()), false, measure.help(), || {
+            let day = |day: NaiveDate| Day {
+                day,
+                shade: shade(day),
+                value: squares.known.get(&day).map_or(0, |s| measure.of(s)),
+            };
+            let days = |y: &i32| {
+                let first = NaiveDate::from_ymd_opt(*y, 1, 1).unwrap_or_default();
+                (*y, first.iter_days().take_while(|d| d.year() == *y).map(day).collect())
+            };
+            let unit = if measure == Measure::Errors { Unit::Count } else { Unit::Money };
+            Drawing::Calendar(Calendar { years: squares.years.iter().map(days).collect(), key, unit })
+        });
+        let tell = |d: NaiveDate| {
+            let day = d.format("%A, %B %-d, %Y");
+            squares.known.get(&d).map_or_else(
+                || format!("{day}\nNot in the files, or hidden by a filter."),
+                |s| format!("{day}\n{}", told(s)),
+            )
+        };
         for year in &squares.years {
             ui.add_space(12.0);
             ui.strong(year.to_string());
-            let shade = |d: NaiveDate| match squares.known.get(&d).map(|s| measure.of(s)) {
-                None => Shade::Unknown,
-                Some(0) => Shade::Zero,
-                Some(v) => {
-                    let level = cuts.iter().filter(|c| v.abs() > **c).count();
-                    match (measure, v < 0) {
-                        (Measure::Gross | Measure::Errors, _) => Shade::Size(level),
-                        (_, true) => Shade::Short(level),
-                        (_, false) => Shade::Over(level),
-                    }
-                }
-            };
-            let tell = |d: NaiveDate| {
-                let day = d.format("%A, %B %-d, %Y");
-                squares.known.get(&d).map_or_else(
-                    || format!("{day}\nNot in the files, or hidden by a filter."),
-                    |s| format!("{day}\n{}", told(s)),
-                )
-            };
             opened = opened.or(charts::year(ui, *year, shade, tell));
         }
         ui.add_space(12.0);
@@ -323,11 +343,14 @@ impl Lens {
         if !enough(&self.sum) {
             return not_enough(ui, &self.sum);
         }
-        ui.label(format!(
-            "From {} errors over {} days. If errors were spread evenly, each group's share of errors would match its share of days.",
-            count(self.sum.errors()),
-            count(self.view.days.len() as u64),
-        ));
+        catch::label(
+            ui,
+            format!(
+                "From {} errors over {} days. If errors were spread evenly, each group's share of errors would match its share of days.",
+                count(self.sum.errors()),
+                count(self.view.days.len() as u64),
+            ),
+        );
         let mut go = None;
         let weekdays = WEEKDAYS.map(|d| (d.to_owned(), d[..3].to_owned()));
         go = go.or(self.pattern(ui, books, "Day of the week", Split::Weekdays, &weekdays));
@@ -359,8 +382,8 @@ impl Lens {
         ui.add_space(12.0);
         ui.strong(title);
         let (all, days) = (self.sum.errors(), self.view.days.len() as i64);
-        let of_errors = |s: &Slice| percent(share(Cents(s.sum.errors() as i64), Cents(all as i64)));
-        let of_days = |s: &Slice| percent(share(Cents(s.days as i64), Cents(days)));
+        let of_errors = |s: &Slice| percent(part(s.sum.errors(), all));
+        let of_days = |s: &Slice| percent(part(s.days as u64, days as u64));
         let columns: Vec<_> = slices
             .iter()
             .zip(names)
@@ -390,12 +413,16 @@ impl Lens {
             scale: None,
             height: 170.0,
             values: true,
+            listed: true,
+            what: "Errors in each group.",
         }
         .show(ui);
-        let heads = ["Group", "Errors", "% of errors", "Days", "% of days", "Net", "Gross", "Average size"];
+        let rows = pattern_rows(&slices, names.iter().map(|(long, _)| long.as_str()), all, days as u64);
+        catch::name(title);
+        catch::table(|| (PATTERN.map(|(name, help)| catch::col(name, name != "Group", help)).into(), rows.clone()));
         egui::ScrollArea::horizontal().id_salt((title, "table")).show(ui, |ui| {
             egui::Grid::new(title).striped(true).spacing([24.0, 6.0]).show(ui, |ui| {
-                for (i, h) in heads.into_iter().enumerate() {
+                for (i, (h, _)) in PATTERN.into_iter().enumerate() {
                     if i == 0 {
                         ui.strong(h)
                     } else {
@@ -403,20 +430,16 @@ impl Lens {
                     };
                 }
                 ui.end_row();
-                for (i, (s, (long, _))) in slices.iter().zip(names).enumerate() {
-                    if ui.link(long).on_hover_text("Show these records").clicked() {
-                        opened = Some(i);
+                for (i, row) in rows.iter().enumerate() {
+                    for (n, v) in row.iter().enumerate() {
+                        if n == 0 {
+                            if ui.link(v.text()).on_hover_text("Show these records").clicked() {
+                                opened = Some(i);
+                            }
+                            continue;
+                        }
+                        right(ui, |ui| written(ui, v));
                     }
-                    right(ui, |ui| ui.label(count(s.sum.errors())));
-                    right(ui, |ui| ui.label(of_errors(s)));
-                    right(ui, |ui| ui.label(count(s.days as u64)));
-                    right(ui, |ui| ui.label(of_days(s)));
-                    right(ui, |ui| ui.colored_label(amount_color(ui, s.sum.net()), s.sum.net().to_string()));
-                    right(ui, |ui| ui.label(s.sum.gross().to_string()));
-                    right(ui, |ui| match s.sum.average_size().filter(|_| enough(&s.sum)) {
-                        Some(a) => ui.label(a.to_string()),
-                        None => ui.weak("Not enough data"),
-                    });
                     ui.end_row();
                 }
             });
@@ -431,7 +454,7 @@ impl Lens {
         }
         let mut go = None;
         let amounts = || self.view.records.iter().map(|i| books.records[*i].amount);
-        ui.label(format!("From {} errors. Figures of 0.00 are left out.", count(self.sum.errors())));
+        catch::label(ui, format!("From {} errors. Figures of 0.00 are left out.", count(self.sum.errors())));
         ui.add_space(12.0);
         ui.strong("How many errors of each size");
         let bars = bins(amounts());
@@ -470,6 +493,8 @@ impl Lens {
             scale: None,
             height: 240.0,
             values: false,
+            listed: false,
+            what: "How many errors were of each size. The bar at each end holds everything bigger too.",
         }
         .show(ui);
         ui.weak("Each label is where its bar starts. The bar at each end holds everything bigger too.");
@@ -486,9 +511,12 @@ impl Lens {
                 ui.selectable_value(&mut choices.picks.boxes, by, name);
             }
         });
-        ui.label("The blue box holds the middle half of the errors, and the line across it is the middle one. The thin line reaches the usual range. Circles are far from the rest.");
+        ui.label(SPREAD);
         ui.add_space(6.0);
         let (names, filters, rows) = self.box_rows(books, choices.picks.boxes);
+        catch::chart("Spread of errors", false, SPREAD, || {
+            Drawing::Boxes(Boxes { rows: rows.iter().map(|r| (r.name.clone(), r.count, r.spread.clone())).collect() })
+        });
         if let Some(i) = boxes(ui, "Spread of errors", &rows) {
             go = Some(self.open(&names[i], filters[i].clone()));
         }
@@ -543,6 +571,46 @@ impl Lens {
         }
         (names, filters, rows)
     }
+}
+
+const SPREAD: &str = "The blue box holds the middle half of the errors, and the line across it is the middle one. The thin line reaches the usual range. Circles are far from the rest.";
+
+/// The columns of the pattern tables, and what the page says about them.
+pub const PATTERN: [(&str, &str); 8] = [
+    ("Group", ""),
+    ("Errors", ERRORS),
+    ("% of errors", ""),
+    ("Days", ""),
+    ("% of days", ""),
+    ("Net", NET),
+    ("Gross", GROSS),
+    ("Average size", ""),
+];
+
+fn part(n: u64, whole: u64) -> Option<f64> {
+    share(Cents(n as i64), Cents(whole as i64))
+}
+
+/// A row for each group of days. `errors` and `days` are of everything in view.
+pub fn pattern_rows<'a>(
+    slices: &[Slice],
+    names: impl Iterator<Item = &'a str>,
+    errors: u64,
+    days: u64,
+) -> Vec<Vec<Value>> {
+    let row = |(s, name): (&Slice, &str)| {
+        vec![
+            name.into(),
+            Value::Count(s.sum.errors()),
+            Value::Share(part(s.sum.errors(), errors)),
+            Value::Count(s.days as u64),
+            Value::Share(part(s.days as u64, days)),
+            Value::Money(s.sum.net()),
+            Value::Money(s.sum.gross()),
+            s.sum.average_size().filter(|_| enough(&s.sum)).map_or(Value::Few, Value::Money),
+        ]
+    };
+    slices.iter().zip(names).map(row).collect()
 }
 
 /// Puts a value at the right of its place in a table.
@@ -603,13 +671,35 @@ pub fn quarters(sizes: impl Iterator<Item = i64>) -> Vec<i64> {
     cuts
 }
 
+type Key = Vec<(Vec<Shade>, String)>;
+
 /// What each shade on the calendar means.
-fn show_key(ui: &mut Ui, measure: Measure, cuts: &[i64], most: i64) {
+fn key(measure: Measure, cuts: &[i64], most: i64) -> Key {
+    let mut out = vec![
+        (vec![Shade::Unknown], "Not in view".to_owned()),
+        (vec![Shade::Zero], if measure == Measure::Net { "Net of 0.00" } else { "No errors" }.to_owned()),
+    ];
+    let mut from = 1;
+    for (level, to) in cuts.iter().copied().chain([most]).enumerate().filter(|(_, to)| *to > 0) {
+        let shades = if measure == Measure::Net {
+            vec![Shade::Over(level), Shade::Short(level)]
+        } else {
+            vec![Shade::Size(level)]
+        };
+        let text =
+            if from == to { measure.write(to) } else { format!("{} to {}", measure.write(from), measure.write(to)) };
+        out.push((shades, text));
+        from = to + 1;
+    }
+    out
+}
+
+fn show_key(ui: &mut Ui, measure: Measure, key: &Key) {
     let ink = marks(ui);
-    let swatches = |ui: &mut Ui, shades: &[Shade], text: String| {
+    let swatches = |ui: &mut Ui, shades: &[Shade], text: &str| {
         // Placed as one piece, so it moves to the next line whole.
         let color = ui.visuals().text_color();
-        let words = ui.painter().layout_no_wrap(text, egui::FontId::proportional(12.0), color);
+        let words = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), color);
         let side = shades.len() as f32 * 16.0 + 2.0;
         let (rect, _) = ui.allocate_exact_size(vec2(side + words.size().x + 8.0, 16.0), Sense::hover());
         for (i, shade) in shades.iter().enumerate() {
@@ -620,19 +710,8 @@ fn show_key(ui: &mut Ui, measure: Measure, cuts: &[i64], most: i64) {
         ui.painter().galley(at, words, color);
     };
     ui.horizontal_wrapped(|ui| {
-        swatches(ui, &[Shade::Unknown], "Not in view".to_owned());
-        swatches(ui, &[Shade::Zero], if measure == Measure::Net { "Net of 0.00" } else { "No errors" }.to_owned());
-        let mut from = 1;
-        for (level, to) in cuts.iter().copied().chain([most]).enumerate().filter(|(_, to)| *to > 0) {
-            let both = [Shade::Over(level), Shade::Short(level)];
-            let shades = if measure == Measure::Net { &both[..] } else { &[Shade::Size(level)] };
-            let text = if from == to {
-                measure.write(to)
-            } else {
-                format!("{} to {}", measure.write(from), measure.write(to))
-            };
+        for (shades, text) in key {
             swatches(ui, shades, text);
-            from = to + 1;
         }
     });
     if measure == Measure::Net {

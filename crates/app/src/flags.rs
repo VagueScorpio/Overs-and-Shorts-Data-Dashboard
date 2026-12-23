@@ -1,11 +1,13 @@
 //! Flags worth a look, and the rules behind them.
 
+use crate::catch;
 use crate::filters::{Choices, WEEKDAYS, menu};
 use crate::grid::{Cell, Col, Grid};
 use crate::look::{count, percent};
 use crate::views::Go;
 use eframe::egui::{self, Ui};
 use osd_engine::{Books, Flag, Reason, Rules, View};
+use osd_export::Value;
 use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -21,9 +23,9 @@ enum Only {
 pub struct Flags {
     pub rules: Rules,
     /// Every flag in the data, newest first.
-    all: Vec<Flag>,
+    pub all: Vec<Flag>,
     /// Those with a record in view, as positions in `all`.
-    shown: Vec<usize>,
+    pub shown: Vec<usize>,
     only: Only,
     grid: Grid,
 }
@@ -106,7 +108,14 @@ impl Flags {
         }
         // Weekday flags speak for years, so they are never news.
         let news = self.shown.iter().map(|i| &self.all[*i]);
-        for f in news.filter(|f| !is_kind(f, Only::Weekdays)).take(5) {
+        let news: Vec<_> = news.filter(|f| !is_kind(f, Only::Weekdays)).take(5).collect();
+        catch::name("Worth a look");
+        catch::table(|| {
+            let cols = ["Attendant", "When", "What stands out"].map(|n| catch::col(n, false, "")).into();
+            let who = |f: &Flag| choices.person(f.person).unwrap_or_default().to_owned();
+            (cols, news.iter().map(|f| [who(f), when(f), story(f)].map(Value::Text).into()).collect())
+        });
+        for f in news {
             ui.horizontal_wrapped(|ui| {
                 let who = choices.person(f.person).unwrap_or_default();
                 if ui.link(format!("{who}, {}", when(f))).on_hover_text("Show these records").clicked() {
@@ -126,7 +135,10 @@ impl Flags {
     /// Returns where to go, and true if the user changed the rules.
     pub fn show(&mut self, ui: &mut Ui, books: &Books, choices: &Choices, version: u64) -> (Option<Go>, bool) {
         let before = self.rules;
-        ui.label("A flag means worth a look. It is not a conclusion, and it does not say why something happened.");
+        catch::label(
+            ui,
+            "A flag means worth a look. It is not a conclusion, and it does not say why something happened.",
+        );
         ui.horizontal_wrapped(|ui| {
             for (only, name) in [
                 (Only::All, "All flags"),
@@ -143,9 +155,8 @@ impl Flags {
             ui.separator();
             show_rules(ui, &mut self.rules);
         });
-        ui.weak(
-            "Attendants are measured against their own whole history. The filters above choose which flags show, and do not change what they are measured against.",
-        );
+        catch::said(OWN_HISTORY);
+        ui.weak(OWN_HISTORY);
         if self.only == Only::Weekdays {
             ui.weak("The app does not know who worked which days, so compare these with the schedule.");
         }
@@ -168,7 +179,7 @@ impl Flags {
         version: u64,
         names: bool,
     ) -> Option<Go> {
-        ui.label("A flag means worth a look. It is not a conclusion.");
+        catch::label(ui, "A flag means worth a look. It is not a conclusion.");
         table(ui, grid, &self.all, rows, books, choices, version, names)
     }
 }
@@ -189,6 +200,13 @@ fn table(
         ui.label("No flags here.");
         return None;
     }
+    let clicked = grid.show(ui, version, &cols(names), rows.len(), Some("Show these records"), |r, col| {
+        cell(&all[rows[r]], books, choices, col)
+    });
+    clicked.map(|r| Flags::open(&all[rows[r]], choices))
+}
+
+pub fn cols(names: bool) -> Vec<Col> {
     let mut cols = vec![Col::text("When", 140.0, "")];
     if names {
         cols.push(Col::text("Attendant", 150.0, ""));
@@ -198,27 +216,27 @@ fn table(
         Col::text("Flag", 120.0, ""),
         Col::text("What stands out", 420.0, "In figures, without a reason why."),
     ]);
-    let clicked = grid.show(ui, version, &cols, rows.len(), Some("Show these records"), |r, col| {
-        let f = &all[rows[r]];
-        match col {
-            "When" => Cell::Dated(f.to, when(f)),
-            "Attendant" => Cell::Text(choices.person(f.person).unwrap_or_default().into()),
-            "Site" => {
-                let sites: BTreeSet<_> = f.records.iter().map(|i| books.records[*i].site.as_str()).collect();
-                Cell::Text(sites.into_iter().collect::<Vec<_>>().join(", ").into())
-            }
-            "Flag" => Cell::Text(
-                match f.reason {
-                    Reason::Day { .. } => "Unusual day",
-                    Reason::Month { .. } => "Unusual month",
-                    Reason::Weekday { .. } => "Weekday",
-                }
-                .into(),
-            ),
-            _ => Cell::Text(story(f).into()),
+    cols
+}
+
+pub fn cell<'a>(f: &Flag, books: &Books, choices: &'a Choices, col: &str) -> Cell<'a> {
+    match col {
+        "When" => Cell::Dated(f.to, when(f)),
+        "Attendant" => Cell::Text(choices.person(f.person).unwrap_or_default().into()),
+        "Site" => {
+            let sites: BTreeSet<_> = f.records.iter().map(|i| books.records[*i].site.as_str()).collect();
+            Cell::Text(sites.into_iter().collect::<Vec<_>>().join(", ").into())
         }
-    });
-    clicked.map(|r| Flags::open(&all[rows[r]], choices))
+        "Flag" => Cell::Text(
+            match f.reason {
+                Reason::Day { .. } => "Unusual day",
+                Reason::Month { .. } => "Unusual month",
+                Reason::Weekday { .. } => "Weekday",
+            }
+            .into(),
+        ),
+        _ => Cell::Text(story(f).into()),
+    }
 }
 
 fn show_rules(ui: &mut Ui, rules: &mut Rules) {
@@ -261,6 +279,7 @@ fn show_rules(ui: &mut Ui, rules: &mut Rules) {
     });
 }
 
+const OWN_HISTORY: &str = "Attendants are measured against their own whole history. The filters above choose which flags show, and do not change what they are measured against.";
 const DEVIATION: &str = "How far amounts usually are from the average. A higher number here means fewer flags.";
 
 #[cfg(test)]

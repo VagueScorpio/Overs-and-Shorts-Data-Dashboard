@@ -2,8 +2,8 @@
 //! checks that nothing is lost. This is the nearest thing to pulling the plug.
 
 use osd_engine::synthetic::{Plan, generate};
+use osd_storage::{BACKUPS, back_up, decrypt, encrypt, look, look_inside, restore, settle};
 use osd_storage::{BatchKind, Db, FILE_NAME, Import, KEY_COPY, KEY_FILE, KeyFile, Secret, State};
-use osd_storage::{decrypt, encrypt, look, settle};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -19,6 +19,16 @@ const NAME: &[u8] = b"Synthetic 2024";
 fn child() {
     let Some(dir) = std::env::var_os("OSD_CONVERT") else { return };
     let dir = Path::new(&dir);
+    if let Some(zip) = std::env::var_os("OSD_RESTORE") {
+        let key = match look(dir).unwrap() {
+            State::Open => None,
+            State::Locked(keys) => Some(keys.unlock(Secret::Password(PASSWORD)).unwrap()),
+        };
+        let backup = look_inside(Path::new(&zip)).unwrap();
+        fs::write(dir.join("started"), "").unwrap();
+        restore(dir, &Db::new(dir, key), &backup, None, "test", |_| true).unwrap();
+        return;
+    }
     match look(dir).unwrap() {
         State::Open => {
             let (keys, key, _) = KeyFile::create(PASSWORD).unwrap();
@@ -34,8 +44,12 @@ fn child() {
 }
 
 /// Starts the conversion and waits until it is really under way.
-fn begin(dir: &Path) -> Child {
-    let child = Command::new(std::env::current_exe().unwrap())
+fn begin(dir: &Path, zip: Option<&Path>) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    if let Some(zip) = zip {
+        command.env("OSD_RESTORE", zip);
+    }
+    let child = command
         .args(["child", "--exact"])
         .env("OSD_CONVERT", dir)
         .stdout(Stdio::null())
@@ -87,7 +101,7 @@ fn cut_often(encrypting: bool) {
     };
     // How long it takes when nothing stops it.
     let dir = fresh();
-    let mut whole = begin(dir.path());
+    let mut whole = begin(dir.path(), None);
     let clock = Instant::now();
     assert!(whole.wait().unwrap().success());
     let time = clock.elapsed();
@@ -95,7 +109,7 @@ fn cut_often(encrypting: bool) {
     const CUTS: u32 = 14;
     for cut in 0..CUTS {
         let dir = fresh();
-        let mut child = begin(dir.path());
+        let mut child = begin(dir.path(), None);
         // More often near the end, where the files change places.
         let part = f64::from(cut) / f64::from(CUTS - 1);
         std::thread::sleep(time.mul_f64(part.sqrt()));
@@ -130,4 +144,91 @@ fn cut_often(encrypting: bool) {
         ends[usize::from(locked)] += 1;
     }
     println!("encrypting: {encrypting}, ended [plain, locked]: {ends:?}");
+}
+
+#[test]
+fn killing_it_while_restoring_loses_nothing() {
+    cut_restore(false);
+}
+
+#[test]
+fn killing_it_while_restoring_locked_data_loses_nothing() {
+    cut_restore(true);
+}
+
+/// Restores figures over a folder that only has a document. It must end up as
+/// one or the other, never half of each.
+fn cut_restore(locked: bool) {
+    let scan: Vec<u8> = (0..10_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let full = tempdir().unwrap();
+    let db = Db::new(full.path(), None);
+    let mut store = db.open().unwrap();
+    store.add(Import::new(BatchKind::Sample, &generate(Plan::SMALL, |_| true).unwrap()), |_| true).unwrap();
+    store.add_document("new.bmp", &scan, "", "").unwrap();
+    let counts = store.counts().unwrap();
+    drop(store);
+    let zip = full.path().join("b.zip");
+    back_up(full.path(), &db, &zip, None, "test", |_| true).unwrap();
+
+    let old = tempdir().unwrap();
+    Db::new(old.path(), None).open().unwrap().add_document("old.bmp", &scan, "", "").unwrap();
+    if locked {
+        let (keys, key, _) = KeyFile::create(PASSWORD).unwrap();
+        encrypt(old.path(), &keys, &key, |_| true).unwrap();
+    }
+    let fresh = || {
+        let dir = tempdir().unwrap();
+        for f in fs::read_dir(old.path()).unwrap() {
+            let f = f.unwrap();
+            fs::copy(f.path(), dir.path().join(f.file_name())).unwrap();
+        }
+        dir
+    };
+    let dir = fresh();
+    let mut whole = begin(dir.path(), Some(&zip));
+    let clock = Instant::now();
+    assert!(whole.wait().unwrap().success());
+    let time = clock.elapsed();
+
+    const CUTS: u32 = 14;
+    let mut ends = [0; 2];
+    for cut in 0..CUTS {
+        let dir = fresh();
+        let mut child = begin(dir.path(), Some(&zip));
+        let part = f64::from(cut) / f64::from(CUTS - 1);
+        std::thread::sleep(time.mul_f64(part.sqrt()));
+        let _ = child.kill();
+        child.wait().unwrap();
+        fs::remove_file(dir.path().join("started")).unwrap();
+
+        let key = match look(dir.path()).unwrap() {
+            State::Open => None,
+            State::Locked(k) => Some(k.unlock(Secret::Password(PASSWORD)).unwrap()),
+        };
+        assert_eq!(key.is_some(), locked, "cut {cut}");
+        let db = Db::new(dir.path(), key);
+        let store = db.open().unwrap();
+        settle(dir.path(), &db, &store).unwrap();
+        assert!(store.is_healthy().unwrap());
+        let document = &store.documents().unwrap()[0];
+        let new = document.name == "new.bmp";
+        assert_eq!(store.counts().unwrap() == counts, new, "cut {cut}");
+        assert!(store.document_bytes(document.id).unwrap() == scan);
+        drop(store);
+
+        let mut names: Vec<_> =
+            fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        names.retain(|n| n != BACKUPS);
+        names.sort();
+        let want: &[&str] = if locked { &[KEY_COPY, FILE_NAME, KEY_FILE] } else { &[FILE_NAME] };
+        assert_eq!(names, want, "cut {cut}");
+        if locked {
+            for n in names {
+                let bytes = fs::read(dir.path().join(n)).unwrap();
+                assert!(!bytes.windows(NAME.len()).any(|w| w == NAME), "readable data was left");
+            }
+        }
+        ends[usize::from(new)] += 1;
+    }
+    println!("locked: {locked}, ended [old, new]: {ends:?}");
 }
