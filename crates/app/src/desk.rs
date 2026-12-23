@@ -379,7 +379,11 @@ impl FigureForm {
             self.fill(about, a.books);
         }
         if self.lines.is_empty() {
-            ui.weak("There is nothing to fill in here yet. Make a field of your own on the Own fields page.");
+            ui.weak(if self.document.is_some() {
+                "Choose one day to type in transactions. Fields of your own show here too, once you make some."
+            } else {
+                "There is nothing to fill in here yet. Make a field of your own on the Own fields page."
+            });
             return Vec::new();
         }
         let mut ready = true;

@@ -220,7 +220,7 @@ impl DocumentsPage {
                     }
                 }
                 _ => {
-                    ui.weak("Choose an attendant or a site first.");
+                    ui.weak("Choose who or where, and when.");
                 }
             }
             done = ui.button("Done").clicked();

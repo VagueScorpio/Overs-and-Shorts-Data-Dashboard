@@ -6,9 +6,9 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.4 adds a pivot builder, saved views and flags. Notes, attendant info and documents come next.
+Version 1.5 adds notes, attendant info, transactions, your own fields and documents. The scanned page reader comes next.
 
-Upgrading from 1.3 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.4 has updated.
+Upgrading from 1.4 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.5 has updated.
 
 | Version | Adds |
 |---|---|
@@ -37,7 +37,7 @@ Your original files are never changed. Every import can be undone on the Imports
 
 ### Looking around
 
-The filter bar on top applies to every page except Imports and Names. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
+The filter bar on top applies to every page except Documents, Own fields, Imports and Names. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
 
 - **Trends** shows change over time, by day, week, month or year.
 - **Calendar** shows one square for each day.
@@ -46,6 +46,11 @@ The filter bar on top applies to every page except Imports and Names. Click an a
 - **Compare** puts attendants, sites, periods or saved views side by side.
 - **Pivot builder** lets you pick the rows, columns and measure, then see them as a table or charts.
 - **Flags** lists days, months and weekdays that are worth a look. A flag is not a conclusion, and you can change the rules.
+- **Data table** lists every record. Click a date to add a note, type in figures or attach a file.
+- **Notes** lists and searches your notes and the comments from your spreadsheets.
+- **Transactions** holds how many were handled, so errors can be shown per 100. Days without a count are left out, not guessed.
+- **Documents** keeps copies of files and searches their text. Figures can be read from a spreadsheet or CSV, and taken back.
+- **Own fields** lets you add facts of your own, then filter and group by them.
 
 **Saved views**, above the list of pages, keeps what is on screen under a name you choose.
 
@@ -78,7 +83,7 @@ The first build takes several minutes because it compiles OpenSSL. Later builds 
 | Folder | Job |
 |---|---|
 | `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
-| `crates/import` | Reads spreadsheets, layout profiles and checks. |
+| `crates/import` | Reads spreadsheets, layout profiles, checks and the text in documents. |
 | `crates/storage` | The database, held in one file. |
 | `crates/app` | The window. It shows what the engine works out. |
 

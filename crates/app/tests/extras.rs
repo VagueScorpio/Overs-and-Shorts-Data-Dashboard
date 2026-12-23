@@ -235,6 +235,8 @@ fn a_typed_count() {
     let v = extras(dir.path()).volumes;
     assert_eq!((v.len(), v[0].person, v[0].day), (1, None, r.day));
     assert_eq!(v[0].transactions.as_ref().unwrap().amount, 1250);
+    open_page(&mut w, "Transactions");
+    assert!(sees(&w, "1,250 transactions with") && !sees(&w, " in volume"), "nothing is said about volume");
 }
 
 #[test]
@@ -323,6 +325,14 @@ fn documents_are_attached_searched_and_linked() {
     assert!(sees(&w, "memo.txt") && !sees(&w, "photo.png"));
     press(&mut w, "Show the text");
     assert!(sees(&w, "All drawers balanced."));
+    press(&mut w, "Type in figures from it…");
+    assert!(sees(&w, "Choose who or where"));
+    menu(&mut w, "Where: no site");
+    w.get_by_role_and_label(Role::RadioButton, "Bluff Demo").click();
+    w.run();
+    close_menu(&mut w);
+    assert!(sees(&w, "Choose one day to type in transactions."));
+    press(&mut w, "Done");
     press(&mut w, "Link it to…");
     menu(&mut w, "Where: anywhere");
     let site = "Bluff Demo";

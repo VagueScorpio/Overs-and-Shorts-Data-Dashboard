@@ -291,15 +291,19 @@ impl CountsPage {
         }
         let r = &self.all;
         let few = r.errors < ENOUGH;
-        ui.label(format!(
-            "{} transactions with {} errors on the same days: {} per 100. {} in volume, and {} in errors on the same days: {}.",
-            count(r.transactions.unsigned_abs()),
-            count(r.errors),
-            if few && r.transactions > 0 { "not enough data".to_owned() } else { rate_text(r.per_hundred()) },
-            r.dollars,
-            r.gross,
-            if r.paid_errors < ENOUGH && r.dollars.0 > 0 { "not enough data".to_owned() } else { percent(r.dollar_share()) },
-        ));
+        let mut said = Vec::new();
+        if r.transactions > 0 {
+            let rate =
+                if few { "not enough data".to_owned() } else { format!("{} per 100", rate_text(r.per_hundred())) };
+            let n = count(r.transactions.unsigned_abs());
+            said.push(format!("{n} transactions with {} errors on the same days: {rate}.", count(r.errors)));
+        }
+        if r.dollars.0 > 0 {
+            let few = r.paid_errors < ENOUGH;
+            let share = if few { "not enough data".to_owned() } else { percent(r.dollar_share()) };
+            said.push(format!("{} in volume, and {} in errors on the same days: {share}.", r.dollars, r.gross));
+        }
+        ui.label(said.join(" "));
         ui.add_space(4.0);
         if self.by == By::Days {
             self.days(ui, a, view, version);
