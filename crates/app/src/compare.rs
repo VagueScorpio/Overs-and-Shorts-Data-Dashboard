@@ -1,31 +1,42 @@
 //! Puts attendants, sites or periods side by side.
 
-use crate::charts::{Column, Columns, Ink};
+use crate::charts::{Column, Columns, Ink, Unit};
 use crate::filters::{Choices, menu, read_date, text_limit};
 use crate::lens::{right, told};
 use crate::look::{amount_color, count, percent, scrolled};
+use crate::saved::Named;
 use crate::views::{ERROR_SHARE, ERRORS, GROSS, Go, NET, SHORT_DAY, enough};
 use chrono::{Datelike, Days, Months, NaiveDate};
 use eframe::egui::{self, RichText, Ui};
 use osd_engine::{Books, Cents, Filter, Kind, Period, Summary, Takings, change};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 enum Of {
     #[default]
     Attendants,
     Sites,
     Periods,
+    Saved,
 }
 
 type Span = (NaiveDate, NaiveDate);
 
-/// The first one picked is what the others are measured against.
+/// What the user picked. The first is what the others are measured against.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Picks {
+    of: Of,
+    pub people: Vec<i64>,
+    pub sites: Vec<String>,
+    spans: Vec<Span>,
+    /// Names of saved views.
+    saved: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Compare {
-    of: Of,
-    people: Vec<i64>,
-    sites: Vec<String>,
-    spans: Vec<Span>,
+    pub picks: Picks,
     find: String,
     from: (String, Option<NaiveDate>),
     to: (String, Option<NaiveDate>),
@@ -36,7 +47,7 @@ pub struct Compare {
 
 struct Item {
     name: String,
-    filter: Filter,
+    filters: Vec<Filter>,
     days: usize,
     sum: Summary,
     takings: Takings,
@@ -135,49 +146,76 @@ fn span_name((from, to): Span) -> String {
 }
 
 impl Compare {
-    pub fn new_books(&mut self, choices: &Choices) {
-        self.people.retain(|p| choices.person(*p).is_some());
-        self.sites.retain(|s| choices.sites.contains(s));
+    pub fn new_books(&mut self, choices: &Choices, saved: &[Named]) {
+        self.picks.people.retain(|p| choices.person(*p).is_some());
+        self.picks.sites.retain(|s| choices.sites.contains(s));
+        self.new_saved(saved);
         self.made_for = None;
     }
 
-    fn work_out(&mut self, books: &Books, filter: &Filter, choices: &Choices) {
-        let picked: Vec<(String, Filter)> = match self.of {
+    /// Call when the saved views changed.
+    pub fn new_saved(&mut self, saved: &[Named]) {
+        self.picks.saved.retain(|n| saved.iter().any(|s| s.name == *n && s.view.is_ok()));
+        self.made_for = None;
+    }
+
+    fn work_out(&mut self, books: &Books, filter: &Filter, choices: &Choices, saved: &[Named]) {
+        let picked: Vec<(String, Vec<Filter>)> = match self.picks.of {
             Of::Attendants => self
+                .picks
                 .people
                 .iter()
-                .map(|p| (choices.person(*p).unwrap_or_default().to_owned(), Filter::person(*p)))
+                .map(|p| (choices.person(*p).unwrap_or_default().to_owned(), vec![Filter::person(*p)]))
                 .collect(),
-            Of::Sites => self.sites.iter().map(|s| (s.clone(), Filter::site(s))).collect(),
-            Of::Periods => self.spans.iter().map(|s| (span_name(*s), Filter::days(s.0, s.1))).collect(),
+            Of::Sites => self.picks.sites.iter().map(|s| (s.clone(), vec![Filter::site(s)])).collect(),
+            Of::Periods => self.picks.spans.iter().map(|s| (span_name(*s), vec![Filter::days(s.0, s.1)])).collect(),
+            Of::Saved => self
+                .picks
+                .saved
+                .iter()
+                .filter_map(|n| saved.iter().find(|s| s.name == *n))
+                .filter_map(|s| Some((s.name.clone(), s.view.as_ref().ok()?.0.narrowed_by())))
+                .collect(),
         };
         self.items = picked
             .into_iter()
             .map(|(name, own)| {
-                let view = books.view(&[filter, &own]);
+                let all: Vec<_> = std::iter::once(filter).chain(&own).collect();
+                let view = books.view(&all);
                 Item {
                     name,
                     days: view.days.len(),
                     sum: books.summary(&view),
                     takings: books.takings(&view),
-                    filter: own,
+                    filters: own,
                 }
             })
             .collect();
     }
 
-    pub fn show(&mut self, ui: &mut Ui, books: &Books, filter: &Filter, choices: &Choices, version: u64) -> Option<Go> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        books: &Books,
+        filter: &Filter,
+        choices: &Choices,
+        saved: &[Named],
+        version: u64,
+    ) -> Option<Go> {
         ui.label("Pick two or more. The first is the baseline, and the others are measured against it.");
         ui.add_space(4.0);
-        if self.choose(ui, choices) {
+        if self.choose(ui, choices, saved) {
             self.made_for = None;
         }
         if self.made_for != Some(version) {
             self.made_for = Some(version);
-            self.work_out(books, filter, choices);
+            self.work_out(books, filter, choices, saved);
         }
-        if self.of == Of::Periods && (filter.from.is_some() || filter.to.is_some()) {
+        if self.picks.of == Of::Periods && (filter.from.is_some() || filter.to.is_some()) {
             ui.weak("The date filter above applies here too, so days outside it are left out.");
+        }
+        if self.picks.of == Of::Saved && !filter.is_empty() {
+            ui.weak("The filters above apply here too, on top of the ones each view was saved with.");
         }
         if self.items.len() < 2 {
             ui.add_space(16.0);
@@ -187,23 +225,30 @@ impl Compare {
         }
         ui.add_space(8.0);
         let mut go = None;
+        let split = self.items.iter().flat_map(|i| &i.filters).chain([filter]).any(Filter::splits_days);
+        let receipts = !split;
         scrolled(ui, "Compare", |ui| {
             self.notes(ui);
-            go = self.chart(ui).or(self.table(ui, !filter.splits_days() && self.of != Of::Attendants));
+            go = self.chart(ui).or(self.table(ui, receipts));
             ui.add_space(12.0);
         });
         go
     }
 
     /// Returns true if the picks changed.
-    fn choose(&mut self, ui: &mut Ui, choices: &Choices) -> bool {
+    fn choose(&mut self, ui: &mut Ui, choices: &Choices, saved: &[Named]) -> bool {
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
-            for (of, name) in [(Of::Attendants, "By attendant"), (Of::Sites, "By site"), (Of::Periods, "By period")] {
-                changed |= ui.selectable_value(&mut self.of, of, name).changed();
+            for (of, name) in [
+                (Of::Attendants, "By attendant"),
+                (Of::Sites, "By site"),
+                (Of::Periods, "By period"),
+                (Of::Saved, "By saved view"),
+            ] {
+                changed |= ui.selectable_value(&mut self.picks.of, of, name).changed();
             }
             ui.separator();
-            match self.of {
+            match self.picks.of {
                 Of::Attendants => menu(ui, "Choose attendants", |ui| {
                     ui.horizontal(|ui| {
                         let label = ui.label("Find");
@@ -213,25 +258,34 @@ impl Compare {
                     let find = self.find.trim().to_lowercase();
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for (id, name) in choices.people.iter().filter(|(_, n)| n.to_lowercase().contains(&find)) {
-                            changed |= tick(ui, &mut self.people, id, name);
+                            changed |= tick(ui, &mut self.picks.people, id, name);
                         }
                     });
                 }),
                 Of::Sites => menu(ui, "Choose sites", |ui| {
                     for site in &choices.sites {
-                        changed |= tick(ui, &mut self.sites, site, site);
+                        changed |= tick(ui, &mut self.picks.sites, site, site);
                     }
                 }),
                 Of::Periods => changed |= self.choose_periods(ui, choices),
+                Of::Saved => menu(ui, "Choose saved views", |ui| {
+                    if saved.is_empty() {
+                        ui.label("Save a view first, with the menu at the top left.");
+                    }
+                    for s in saved.iter().filter(|s| s.view.is_ok()) {
+                        changed |= tick(ui, &mut self.picks.saved, &s.name, &s.name);
+                    }
+                }),
             }
             if self.items.len() > 1 {
                 menu(ui, "Baseline", |ui| {
                     for i in 0..self.items.len() {
                         if ui.radio(i == 0, &self.items[i].name).clicked() && i > 0 {
-                            match self.of {
-                                Of::Attendants => self.people[..=i].rotate_right(1),
-                                Of::Sites => self.sites[..=i].rotate_right(1),
-                                Of::Periods => self.spans[..=i].rotate_right(1),
+                            match self.picks.of {
+                                Of::Attendants => self.picks.people[..=i].rotate_right(1),
+                                Of::Sites => self.picks.sites[..=i].rotate_right(1),
+                                Of::Periods => self.picks.spans[..=i].rotate_right(1),
+                                Of::Saved => self.picks.saved[..=i].rotate_right(1),
                             }
                             changed = true;
                             break;
@@ -240,10 +294,11 @@ impl Compare {
                 });
             }
             if !self.items.is_empty() && ui.button("Clear picks").clicked() {
-                match self.of {
-                    Of::Attendants => self.people.clear(),
-                    Of::Sites => self.sites.clear(),
-                    Of::Periods => self.spans.clear(),
+                match self.picks.of {
+                    Of::Attendants => self.picks.people.clear(),
+                    Of::Sites => self.picks.sites.clear(),
+                    Of::Periods => self.picks.spans.clear(),
+                    Of::Saved => self.picks.saved.clear(),
                 }
                 changed = true;
             }
@@ -269,7 +324,7 @@ impl Compare {
                 ("Newest year and the year before", around(Period::Year, year_before), around(Period::Year, now)),
             ] {
                 if ui.button(name).clicked() {
-                    self.spans = [first, second].into_iter().flatten().collect();
+                    self.picks.spans = [first, second].into_iter().flatten().collect();
                     changed = true;
                     ui.close();
                 }
@@ -278,7 +333,7 @@ impl Compare {
         menu(ui, "Years", |ui| {
             for year in choices.years.iter().rev() {
                 if let Some(span) = around(Period::Year, NaiveDate::from_ymd_opt(*year, 1, 1)) {
-                    changed |= tick(ui, &mut self.spans, &span, &span_name(span));
+                    changed |= tick(ui, &mut self.picks.spans, &span, &span_name(span));
                 }
             }
         });
@@ -288,7 +343,7 @@ impl Compare {
                 while let Some(span) =
                     month.filter(|(from, _)| choices.years.first().is_some_and(|y| from.year() >= *y))
                 {
-                    changed |= tick(ui, &mut self.spans, &span, &span_name(span));
+                    changed |= tick(ui, &mut self.picks.spans, &span, &span_name(span));
                     month = around(Period::Month, span.0.checked_sub_days(Days::new(1)));
                 }
             });
@@ -303,9 +358,9 @@ impl Compare {
             }
             let span = span.filter(|(a, b)| a <= b);
             if ui.add_enabled(span.is_some(), egui::Button::new("Add these dates")).clicked()
-                && let Some(span) = span.filter(|s| !self.spans.contains(s))
+                && let Some(span) = span.filter(|s| !self.picks.spans.contains(s))
             {
-                self.spans.push(span);
+                self.picks.spans.push(span);
                 changed = true;
             }
         });
@@ -351,7 +406,9 @@ impl Compare {
             columns: &columns,
             line: None,
             ink: Ink::OverShort,
-            money: true,
+            unit: Unit::Money,
+            joined: false,
+            scale: None,
             height: 230.0,
             values: true,
         }
@@ -360,9 +417,8 @@ impl Compare {
     }
 
     fn open(&self, item: &Item, what: &str, f: Filter) -> Option<Go> {
-        let own = item.filter.clone();
-        let f = Filter { sites: own.sites, people: own.people, from: own.from, to: own.to, ..f };
-        Some(Go::Records(format!("{}, {what}", item.name), f))
+        let filters = item.filters.iter().cloned().chain([f]).collect();
+        Some(Go::Records(format!("{}, {what}", item.name), filters))
     }
 
     fn table(&self, ui: &mut Ui, receipts: bool) -> Option<Go> {

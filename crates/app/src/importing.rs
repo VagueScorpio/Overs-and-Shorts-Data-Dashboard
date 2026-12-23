@@ -309,7 +309,7 @@ impl Dashboard {
             ),
             e => text(e),
         });
-        self.views.new_books(&s.books);
+        self.views.new_books(&s.books, &s.saved);
     }
 }
 

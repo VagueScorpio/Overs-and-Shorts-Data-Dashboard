@@ -497,3 +497,29 @@ fn books_hold_receipts_comments_and_covered_days() {
     store.roll_back(batch).unwrap();
     assert_eq!(store.books().unwrap().remarks.len(), 1);
 }
+
+#[test]
+fn saved_views_are_kept() {
+    let (_dir, store) = new_store();
+    store.save_view(" Mine ", "{1}").unwrap();
+    store.save_view("mine", "{2}").unwrap();
+    store.save_view("Another", "{}").unwrap();
+    let names = |s: &Store| s.saved_views().unwrap().into_iter().map(|p| p.0 + &p.1).collect::<Vec<_>>();
+    assert_eq!(names(&store), ["Another{}", "mine{2}"]);
+    store.delete_view("MINE").unwrap();
+    assert_eq!(names(&store), ["Another{}"]);
+}
+
+#[test]
+fn version_2_files_are_upgraded() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(FILE_NAME);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("../src/schema.sql")).unwrap();
+    old.execute_batch(include_str!("../src/version2.sql")).unwrap();
+    old.execute_batch("INSERT INTO setting VALUES ('theme', 'dark'); PRAGMA user_version = 2;").unwrap();
+    drop(old);
+    let store = Store::open(&path, None).unwrap();
+    assert!(store.is_healthy().unwrap() && store.saved_views().unwrap().is_empty());
+    assert_eq!(store.setting("theme").unwrap().as_deref(), Some("dark"));
+}

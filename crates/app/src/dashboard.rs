@@ -4,12 +4,14 @@ use crate::job::Job;
 use crate::lens;
 use crate::look::{scrolled, set_look};
 use crate::pages::{ImportsPage, PeoplePage};
+use crate::saved::Action;
 use crate::views::{Go, Views};
 use crate::wizard::{Checked, Wizard};
-use eframe::egui::{self, Align, Layout, RichText, Theme, Ui};
+use eframe::egui::{self, RichText, Theme, Ui};
 use osd_engine::Books;
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
 use osd_storage::{BatchKind, Changes, FILE_NAME, Import, ImportRow, PersonRow, StorageError, Store};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -18,14 +20,18 @@ const NOT_LOADED: &str = "Cancelled. Nothing was loaded.";
 // Names of settings kept in the database.
 const THEME: &str = "theme";
 const COLUMNS: &str = "hidden_columns";
+const RULES: &str = "flag_rules";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Page {
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Page {
+    #[default]
     Home,
     Attendants,
     Sites,
     Lens(lens::Page),
     Compare,
+    Pivot,
+    Flags,
     Table,
     Imports,
     People,
@@ -58,6 +64,8 @@ pub(crate) struct Session {
     pub(crate) has_sample: bool,
     imports: Vec<ImportRow>,
     people: Vec<PersonRow>,
+    /// Saved views, as (name, JSON).
+    pub(crate) saved: Vec<(String, String)>,
     in_onedrive: bool,
     /// Held open so a second copy of the app cannot use the same folder.
     _claim: File,
@@ -72,6 +80,7 @@ impl Session {
             has_sample: false,
             imports: Vec::new(),
             people: Vec::new(),
+            saved: Vec::new(),
             in_onedrive: folder::is_in_onedrive(dir),
             _claim: claim,
         };
@@ -83,6 +92,7 @@ impl Session {
         self.books = self.store.books()?;
         self.imports = self.store.imports()?;
         self.people = self.store.people()?;
+        self.saved = self.store.saved_views()?;
         self.has_sample = self.imports.iter().any(|i| i.kind == BatchKind::Sample);
         Ok(())
     }
@@ -148,7 +158,10 @@ impl Dashboard {
             if let Ok(Some(hidden)) = s.store.setting(COLUMNS) {
                 self.views.load_columns(&hidden);
             }
-            self.views.new_books(&s.books);
+            // Rules that cannot be read fall back to the standard ones.
+            let rules = s.store.setting(RULES).ok().flatten();
+            self.views.flags.rules = rules.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+            self.views.new_books(&s.books, &s.saved);
         }
     }
 
@@ -190,47 +203,11 @@ impl Dashboard {
     }
 
     fn show_ready(&mut self, ui: &mut Ui) {
-        egui::Panel::left("views").resizable(false).exact_size(190.0).show(ui, |ui| {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Overs and Shorts").strong().size(17.0));
-            ui.add_space(12.0);
-            for (page, name) in [
-                (Page::Home, "Home"),
-                (Page::Attendants, "Attendants"),
-                (Page::Sites, "Sites"),
-                (Page::Lens(lens::Page::Trends), "Trends"),
-                (Page::Lens(lens::Page::Calendar), "Calendar"),
-                (Page::Lens(lens::Page::Patterns), "Patterns"),
-                (Page::Lens(lens::Page::Distribution), "Distribution"),
-                (Page::Compare, "Compare"),
-                (Page::Table, "Data table"),
-                (Page::Imports, "Imports"),
-                (Page::People, "Names"),
-            ] {
-                if ui.selectable_label(self.page == page, name).clicked() {
-                    if self.page != page {
-                        self.problem = None;
-                    }
-                    self.page = page;
-                    self.came_from = None;
-                    if let Stage::Ready(s) = &self.stage {
-                        self.views.leave(&s.books);
-                    }
-                }
-            }
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.add_space(10.0);
-                ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")));
-                let dark = ui.visuals().dark_mode;
-                let (name, next) =
-                    if dark { ("Use light theme", Theme::Light) } else { ("Use dark theme", Theme::Dark) };
-                if ui.button(name).clicked() {
-                    ui.ctx().set_theme(next);
-                    let name = if next == Theme::Dark { "dark" } else { "light" };
-                    self.unsaved.insert(THEME, name.to_owned());
-                }
-            });
-        });
+        let side = egui::Panel::left("views").resizable(false).exact_size(190.0);
+        if let Some(action) = side.show(ui, |ui| self.show_sidebar(ui)).inner {
+            self.run_shelf(action);
+            ui.ctx().request_repaint();
+        }
         self.show_messages(ui);
         let is_view = !matches!(self.page, Page::Imports | Page::People);
         if is_view
@@ -265,12 +242,22 @@ impl Dashboard {
                 Page::Sites => go = self.views.show_sites(ui, &s.books),
                 Page::Lens(page) => go = self.views.show_lens(ui, &s.books, page, page.name()),
                 Page::Compare => go = self.views.show_compare(ui, &s.books),
+                Page::Pivot => go = self.views.show_pivot(ui, &s.books),
+                Page::Flags => {
+                    let (to, changed) = self.views.show_flags(ui, &s.books);
+                    go = to;
+                    if changed && let Ok(json) = serde_json::to_string(&self.views.flags.rules) {
+                        self.unsaved.insert(RULES, json);
+                    }
+                }
                 Page::Table => {
                     let back = self.came_from.map(|p| match p {
                         Page::Attendants => "the attendant",
                         Page::Sites => "the site",
                         Page::Lens(page) => page.name(),
                         Page::Compare => "Compare",
+                        Page::Pivot => "the pivot builder",
+                        Page::Flags => "Flags",
                         _ => "Home",
                     });
                     let (to, hidden) = self.views.show_table(ui, &s.books, back);
@@ -295,6 +282,59 @@ impl Dashboard {
         }
     }
 
+    fn show_sidebar(&mut self, ui: &mut Ui) -> Option<Action> {
+        let footer = egui::Panel::bottom("version").resizable(false).show_separator_line(false);
+        footer.frame(egui::Frame::NONE).show(ui, |ui| {
+            ui.add_space(6.0);
+            let dark = ui.visuals().dark_mode;
+            let (name, next) = if dark { ("Use light theme", Theme::Light) } else { ("Use dark theme", Theme::Dark) };
+            if ui.button(name).clicked() {
+                ui.ctx().set_theme(next);
+                let name = if next == Theme::Dark { "dark" } else { "light" };
+                self.unsaved.insert(THEME, name.to_owned());
+            }
+            ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")));
+            ui.add_space(4.0);
+        });
+        ui.add_space(12.0);
+        ui.label(RichText::new("Overs and Shorts").strong().size(17.0));
+        ui.add_space(8.0);
+        let mut action = None;
+        if matches!(&self.stage, Stage::Ready(s) if !s.books.records.is_empty()) {
+            action = self.views.shelf.show(ui, self.job.is_some());
+            ui.add_space(4.0);
+        }
+        scrolled(ui, "sidebar", |ui| {
+            for (page, name) in [
+                (Page::Home, "Home"),
+                (Page::Attendants, "Attendants"),
+                (Page::Sites, "Sites"),
+                (Page::Lens(lens::Page::Trends), "Trends"),
+                (Page::Lens(lens::Page::Calendar), "Calendar"),
+                (Page::Lens(lens::Page::Patterns), "Patterns"),
+                (Page::Lens(lens::Page::Distribution), "Distribution"),
+                (Page::Compare, "Compare"),
+                (Page::Pivot, "Pivot builder"),
+                (Page::Flags, "Flags"),
+                (Page::Table, "Data table"),
+                (Page::Imports, "Imports"),
+                (Page::People, "Names"),
+            ] {
+                if ui.selectable_label(self.page == page, name).clicked() {
+                    if self.page != page {
+                        self.problem = None;
+                    }
+                    self.page = page;
+                    self.came_from = None;
+                    if let Stage::Ready(s) = &self.stage {
+                        self.views.leave(&s.books);
+                    }
+                }
+            }
+        });
+        action
+    }
+
     fn follow(&mut self, go: Go) {
         let Stage::Ready(s) = &self.stage else { return };
         match go {
@@ -303,9 +343,41 @@ impl Dashboard {
                 self.page = Page::Table;
             }
             Go::Back => self.page = self.came_from.take().unwrap_or(Page::Home),
+            Go::Flags => self.page = Page::Flags,
             Go::Person(_) | Go::Site(_) => {}
         }
         self.views.go(go, &s.books);
+    }
+
+    fn run_shelf(&mut self, action: Action) {
+        let Stage::Ready(s) = &mut self.stage else { return };
+        self.problem = None;
+        let done = match action {
+            Action::Open(i) => {
+                let Some(Ok((saved, missing))) = self.views.shelf.list.get(i).map(|n| n.view.clone()) else { return };
+                if missing > 0 {
+                    self.problem = Some(format!(
+                        "{missing} of the attendants or sites this view was saved with are not in the data now, so they are left out."
+                    ));
+                }
+                (self.page, self.came_from) = (saved.page, saved.came_from);
+                self.views.restore(saved, &s.books);
+                return;
+            }
+            Action::Save(name) => {
+                let saved = self.views.snapshot(&s.books, self.page, self.came_from);
+                match serde_json::to_string(&saved) {
+                    Ok(json) => s.store.save_view(&name, &json).map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            Action::Delete(name) => s.store.delete_view(&name).map_err(|e| e.to_string()),
+        };
+        match done.and_then(|()| s.store.saved_views().map_err(|e| e.to_string())) {
+            Ok(list) => s.saved = list,
+            Err(e) => self.problem = Some(format!("Your saved views did not change. {e}")),
+        }
+        self.views.new_saved(&s.books, &s.saved);
     }
 
     fn show_messages(&mut self, ui: &mut Ui) {
@@ -414,7 +486,7 @@ impl Dashboard {
             self.problem = Some(e.to_string());
         }
         self.came_from = None;
-        self.views.new_books(&s.books);
+        self.views.new_books(&s.books, &s.saved);
     }
 
     fn save_settings(&mut self) {

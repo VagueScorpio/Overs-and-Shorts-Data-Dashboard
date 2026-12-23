@@ -1,7 +1,7 @@
 //! Trends, calendar, patterns and distribution, for whoever is in view.
 //! The same pages serve everyone together, one attendant, or one site.
 
-use crate::charts::{self, BoxRow, Column, Columns, Ink, Shade, boxes, legend};
+use crate::charts::{self, BoxRow, Column, Columns, Ink, Shade, Unit, boxes, legend};
 use crate::filters::WEEKDAYS;
 use crate::grid::{Cell, Col, Grid};
 use crate::look::{amount_color, count, marks, money, percent, scrolled};
@@ -11,9 +11,10 @@ use eframe::egui::{self, Sense, Ui, vec2};
 use osd_engine::{
     Books, Cents, Filter, Kind, Period, Point, Slice, Split, Spread, Summary, View, bins, rolling, share,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Page {
     #[default]
     Trends,
@@ -33,7 +34,7 @@ impl Page {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum Measure {
     Both,
     Net,
@@ -74,33 +75,34 @@ impl Measure {
 const STEPS: [(Period, &str); 4] =
     [(Period::Day, "Day"), (Period::Week, "Week"), (Period::Month, "Month"), (Period::Year, "Year")];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 enum BoxFor {
     Site,
     Attendant,
     Weekday,
 }
 
-/// What the user picked, kept when moving between attendants and pages.
-pub struct Choices {
+/// What the user picked, as saved views keep it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Picks {
     step: Period,
     measure: Measure,
     shade: Measure,
     edge: u32,
     boxes: BoxFor,
+}
+
+/// Kept when moving between attendants and pages.
+#[derive(Default)]
+pub struct Choices {
+    pub picks: Picks,
     grid: Grid,
 }
 
-impl Default for Choices {
-    fn default() -> Choices {
-        Choices {
-            step: Period::Month,
-            measure: Measure::Both,
-            shade: Measure::Net,
-            edge: 1,
-            boxes: BoxFor::Site,
-            grid: Grid::default(),
-        }
+impl Default for Picks {
+    fn default() -> Picks {
+        Picks { step: Period::Month, measure: Measure::Both, shade: Measure::Net, edge: 1, boxes: BoxFor::Site }
     }
 }
 
@@ -137,7 +139,7 @@ impl Lens {
         let title =
             if self.who.is_empty() { format!("{what}, errors") } else { format!("{}, {what}, errors", self.who) };
         let kind = if f.kind == Kind::All { Kind::Errors } else { f.kind };
-        Go::Records(title, Filter { sites: self.base.sites.clone(), people: self.base.people.clone(), kind, ..f })
+        Go::Records(title, vec![Filter { sites: self.base.sites.clone(), people: self.base.people.clone(), kind, ..f }])
     }
 
     pub fn show(&mut self, ui: &mut Ui, page: Page, version: u64, choices: &mut Choices, books: &Books) -> Option<Go> {
@@ -165,15 +167,19 @@ impl Lens {
         let top = ui.cursor().top();
         ui.horizontal_wrapped(|ui| {
             for (step, name) in STEPS {
-                if ui.selectable_label(choices.step == step, name).clicked() {
-                    choices.step = step;
+                if ui.selectable_label(choices.picks.step == step, name).clicked() {
+                    choices.picks.step = step;
                     choices.jump_to_top();
                 }
             }
             ui.separator();
-            pick_measure(ui, &mut choices.measure, &[Measure::Both, Measure::Net, Measure::Gross, Measure::Errors]);
+            pick_measure(
+                ui,
+                &mut choices.picks.measure,
+                &[Measure::Both, Measure::Net, Measure::Gross, Measure::Errors],
+            );
         });
-        let (step, measure) = (choices.step, choices.measure);
+        let (step, measure) = (choices.picks.step, choices.picks.measure);
         if self.trend.as_ref().is_none_or(|(s, _)| *s != step) {
             self.trend = Some((step, books.trend(&self.view, step)));
         }
@@ -223,7 +229,9 @@ impl Lens {
             columns: &columns,
             line: average.iter().any(Option::is_some).then_some((line_name, &average[..])),
             ink: if matches!(measure, Measure::Both | Measure::Net) { Ink::OverShort } else { Ink::Plain },
-            money: measure != Measure::Errors,
+            unit: if measure == Measure::Errors { Unit::Count } else { Unit::Money },
+            joined: false,
+            scale: None,
             height: (room * 0.45).clamp(200.0, 360.0),
             values: false,
         }
@@ -270,7 +278,7 @@ impl Lens {
 
     fn show_calendar(&mut self, ui: &mut Ui, choices: &mut Choices, books: &Books) -> Option<Go> {
         ui.horizontal_wrapped(|ui| {
-            pick_measure(ui, &mut choices.shade, &[Measure::Net, Measure::Gross, Measure::Errors]);
+            pick_measure(ui, &mut choices.picks.shade, &[Measure::Net, Measure::Gross, Measure::Errors]);
         });
         let squares = self.days.get_or_insert_with(|| {
             let points = books.trend(&self.view, Period::Day);
@@ -278,7 +286,7 @@ impl Lens {
             let years: BTreeSet<_> = known.keys().map(Datelike::year).collect();
             Squares { known, years: years.into_iter().rev().collect() }
         });
-        let measure = choices.shade;
+        let measure = choices.picks.shade;
         let cuts = quarters(squares.known.values().map(|s| measure.of(s).abs()));
         ui.add_space(4.0);
         show_key(ui, measure, &cuts, squares.known.values().map(|s| measure.of(s).abs()).max().unwrap_or(0));
@@ -330,10 +338,10 @@ impl Lens {
         ui.horizontal(|ui| {
             ui.label("Days to count at each end of the month:");
             for n in [1, 3, 5] {
-                ui.selectable_value(&mut choices.edge, n, n.to_string());
+                ui.selectable_value(&mut choices.picks.edge, n, n.to_string());
             }
         });
-        let n = choices.edge;
+        let n = choices.picks.edge;
         let ends = if n == 1 {
             ["First day".to_owned(), "Days between".to_owned(), "Last day".to_owned()]
         } else {
@@ -377,7 +385,9 @@ impl Lens {
             columns: &columns,
             line: None,
             ink: Ink::Plain,
-            money: false,
+            unit: Unit::Count,
+            joined: false,
+            scale: None,
             height: 170.0,
             values: true,
         }
@@ -455,7 +465,9 @@ impl Lens {
             columns: &columns,
             line: None,
             ink: Ink::OverShort,
-            money: false,
+            unit: Unit::Count,
+            joined: false,
+            scale: None,
             height: 240.0,
             values: false,
         }
@@ -471,12 +483,12 @@ impl Lens {
         ui.horizontal(|ui| {
             ui.label("One row for each");
             for (by, name) in [(BoxFor::Site, "site"), (BoxFor::Attendant, "attendant"), (BoxFor::Weekday, "weekday")] {
-                ui.selectable_value(&mut choices.boxes, by, name);
+                ui.selectable_value(&mut choices.picks.boxes, by, name);
             }
         });
         ui.label("The blue box holds the middle half of the errors, and the line across it is the middle one. The thin line reaches the usual range. Circles are far from the rest.");
         ui.add_space(6.0);
-        let (names, filters, rows) = self.box_rows(books, choices.boxes);
+        let (names, filters, rows) = self.box_rows(books, choices.picks.boxes);
         if let Some(i) = boxes(ui, "Spread of errors", &rows) {
             go = Some(self.open(&names[i], filters[i].clone()));
         }
@@ -581,7 +593,7 @@ fn long_name(p: &Point, step: Period) -> String {
 }
 
 /// Splits the sizes above zero into four even groups. Fewer if sizes repeat.
-fn quarters(sizes: impl Iterator<Item = i64>) -> Vec<i64> {
+pub fn quarters(sizes: impl Iterator<Item = i64>) -> Vec<i64> {
     let mut sizes: Vec<_> = sizes.filter(|s| *s > 0).collect();
     sizes.sort_unstable();
     let Some(last) = sizes.last().copied() else { return Vec::new() };

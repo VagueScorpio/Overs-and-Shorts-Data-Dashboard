@@ -1,4 +1,4 @@
-//! The list of imports, and saved layout profiles.
+//! The list of imports, saved layout profiles and saved views.
 
 use crate::{BatchKind, Result, Store, day_at};
 use chrono::{DateTime, Local, NaiveDate};
@@ -96,6 +96,24 @@ impl Store {
 
     pub fn delete_profile(&self, name: &str) -> Result<()> {
         self.db.execute("DELETE FROM profile WHERE name = ?1", [name])?;
+        Ok(())
+    }
+
+    /// Saved views as (name, JSON), by name.
+    pub fn saved_views(&self) -> Result<Vec<(String, String)>> {
+        let mut q = self.db.prepare("SELECT name, json FROM saved_view ORDER BY name")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Replaces a view of the same name, whatever its capitals.
+    pub fn save_view(&self, name: &str, json: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO saved_view (name, json) VALUES (?1, ?2)", [name.trim(), json])?;
+        Ok(())
+    }
+
+    pub fn delete_view(&self, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM saved_view WHERE name = ?1", [name])?;
         Ok(())
     }
 }

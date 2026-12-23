@@ -3,17 +3,21 @@
 
 pub mod books;
 pub mod filter;
+pub mod flags;
 pub mod measures;
 pub mod model;
 pub mod money;
+pub mod pivot;
 pub mod spread;
 pub mod synthetic;
 pub mod trends;
 
 pub use books::{Books, Period, PeriodLine, PersonLine, Receipt, Record, Remark, SiteLine, Takings, View, share};
 pub use filter::{Filter, Kind, Part};
+pub use flags::{Flag, Reason, Rules};
 pub use measures::{Streak, Streaks, Summary};
 pub use model::{CellRef, Comment, CommentKind, Dataset, Entry, SiteDay, name_key};
 pub use money::{Cents, MoneyError};
+pub use pivot::{Field, Group, Line, Measure, Pivot, Value};
 pub use spread::{Bin, Spread, bins};
 pub use trends::{Point, Slice, Split, change, rolling};

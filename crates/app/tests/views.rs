@@ -7,7 +7,7 @@ use eframe::egui::{Key, Role, Theme, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use osd_engine::synthetic::Plan;
-use osd_engine::{Books, Filter, Kind, Period, Summary};
+use osd_engine::{Books, Field, Filter, Group, Kind, Period, Reason, Rules, Summary};
 use osd_storage::{BatchKind, FILE_NAME, Import, Store};
 use over_short_dashboard::Dashboard;
 use std::path::Path;
@@ -65,6 +65,8 @@ fn press(w: &mut Window, label: &str) {
 
 /// Uses the sidebar. The page's heading can have the same name.
 fn open_page(w: &mut Window, name: &str) {
+    w.get_by_role_and_label(Role::Button, name).scroll_to_me();
+    w.run();
     w.get_by_role_and_label(Role::Button, name).click();
     w.run();
 }
@@ -92,8 +94,9 @@ fn type_into(w: &mut Window, label: &str, text: &str) {
 
 /// What the data table says about its rows.
 fn told(s: &Summary, n: usize) -> String {
+    let word = if n == 1 { "record" } else { "records" };
     let n = osd_engine::Cents(n as i64 * 100).to_string();
-    format!("{} records. Net {}, gross {}.", n.trim_end_matches(".00"), s.net(), s.gross())
+    format!("{} {word}. Net {}, gross {}.", n.trim_end_matches(".00"), s.net(), s.gross())
 }
 
 fn totals(b: &Books, filters: &[&Filter]) -> String {
@@ -320,7 +323,7 @@ fn views_fit_small_and_scaled_windows() {
 #[test]
 fn the_scroll_bar_works_in_a_narrow_window() {
     let (_dir, mut w, _) = open_plan(Plan::SMALL, [800.0, 480.0], 1.0, Theme::Light);
-    press(&mut w, "Data table");
+    open_page(&mut w, "Data table");
     assert!(sees(&w, "Dec 31, 2024"));
     let x = w.ctx.content_rect().right() - 12.0;
     w.drag_at(eframe::egui::pos2(x, 250.0));
@@ -633,4 +636,350 @@ fn every_page_keeps_its_own_place() {
     assert!(w.get_by_label_contains("Figures of 0.00 are left out.").rect().min.y > 90.0, "starts at the top");
     open_page(&mut w, "Patterns");
     assert!(w.get_by_label("Sunday").rect().min.y < top - 100.0, "stays where it was");
+}
+
+/// Every filter on top of the others, and only errors.
+fn errors_through(b: &Books, filters: &[&Filter]) -> String {
+    totals(b, &[filters, &[&Filter::kind(Kind::Errors)]].concat())
+}
+
+#[test]
+fn the_pivot_builder_opens_what_it_counts() {
+    let (_dir, mut w, b) = open();
+    let v = b.view(&[]);
+    open_page(&mut w, "Pivot builder");
+    shot(&mut w, "80-pivot.png");
+    menu(&mut w, "Rows: Attendant");
+    press(&mut w, "Site");
+    close_menu(&mut w);
+    menu(&mut w, "Columns: Year");
+    press(&mut w, "Weekday");
+    close_menu(&mut w);
+    let p = b.pivot(&v, Field::Site, Some(Field::Weekday));
+    let bluff = p.rows.iter().position(|l| l.group == Group::Site("Bluff Demo".into())).unwrap();
+    let cell = p.cell(bluff, 2).unwrap();
+    press(&mut w, &format!("Bluff Demo, Tuesday: Errors {}", cell.errors()));
+    let tuesdays = Group::Weekday(2).filter();
+    assert!(sees(&w, &errors_through(&b, &[&Filter::site("Bluff Demo"), &tuesdays])));
+    assert!(sees(&w, "Bluff Demo, Tuesday, errors"));
+    press(&mut w, "◄ Back to the pivot builder");
+    // The totals open too.
+    press(&mut w, &format!("Tuesday: Errors {}", p.cols[2].sum.errors()));
+    assert!(sees(&w, &errors_through(&b, &[&tuesdays])));
+    press(&mut w, "◄ Back to the pivot builder");
+
+    menu(&mut w, "Measure: Errors");
+    press(&mut w, "Largest short");
+    close_menu(&mut w);
+    let short = cell.largest_short.unwrap();
+    press(&mut w, &format!("Bluff Demo, Tuesday: Largest short {short}"));
+    let size = Some(short.abs());
+    let exactly = Filter { least: size, most: size, ..Filter::kind(Kind::Shorts) };
+    assert!(sees(&w, &totals(&b, &[&Filter::site("Bluff Demo"), &tuesdays, &exactly])));
+    press(&mut w, "◄ Back to the pivot builder");
+
+    // Picking what the columns show swaps the two.
+    menu(&mut w, "Rows: Site");
+    w.get_by_role_and_label(Role::RadioButton, "Weekday").click();
+    w.run();
+    close_menu(&mut w);
+    assert!(sees(&w, "Columns: Site ▼"));
+    menu(&mut w, "Measure: Largest short");
+    press(&mut w, "Net");
+    close_menu(&mut w);
+    press(&mut w, "Shaded table");
+    shot(&mut w, "81-pivot-shaded.png");
+    press(&mut w, "Bars");
+    shot(&mut w, "82-pivot-bars.png");
+    let said = read_chart(&mut w, "Bluff Demo: net", &[Key::ArrowLeft, Key::ArrowLeft]);
+    let friday = p.cell(bluff, 5).unwrap();
+    assert!(said.contains("Friday") && said.contains(&described(friday)), "{said}");
+    w.key_press(Key::Enter);
+    w.run();
+    assert!(sees(&w, &errors_through(&b, &[&Filter::site("Bluff Demo"), &Group::Weekday(5).filter()])));
+    press(&mut w, "◄ Back to the pivot builder");
+    press(&mut w, "Lines");
+    menu(&mut w, "Rows: Weekday");
+    w.get_by_role_and_label(Role::RadioButton, "Week").click();
+    w.run();
+    close_menu(&mut w);
+    shot(&mut w, "83-pivot-lines.png");
+}
+
+#[test]
+fn pivot_tables_sort_and_say_when_data_is_thin() {
+    let (_dir, mut w, b) = open();
+    let p = b.pivot(&b.view(&[]), Field::Attendant, Some(Field::Year));
+    open_page(&mut w, "Pivot builder");
+    let name = |i: usize| b.records.iter().find(|r| Filter::has(&p.rows[i].group.filter(), r)).unwrap();
+    let place = |w: &Window, i: usize| {
+        let label = format!("{}: Errors {}", name(i).attendant, p.rows[i].sum.errors());
+        w.get_by_label(&label).rect().min.y
+    };
+    let most = (0..p.rows.len()).max_by_key(|i| p.rows[*i].sum.errors()).unwrap();
+    let least = (0..p.rows.len()).min_by_key(|i| p.rows[*i].sum.errors()).unwrap();
+    press(&mut w, "Sort by Total");
+    assert!(place(&w, most) < place(&w, least));
+    press(&mut w, "Sort by Total");
+    assert!(place(&w, most) > place(&w, least));
+
+    menu(&mut w, "Measure: Errors");
+    press(&mut w, "Average size");
+    close_menu(&mut w);
+    menu(&mut w, "Columns: Year");
+    w.get_by_role_and_label(Role::RadioButton, "Day").click();
+    w.run();
+    close_menu(&mut w);
+    // One day cannot hold five errors for one person, so no cell is a number.
+    let first = &p.rows[0].group;
+    assert!(matches!(first, Group::Person(..)));
+    assert_eq!(w.query_all_by_label_contains(", 20").count(), 0);
+    shot(&mut w, "84-pivot-thin.png");
+}
+
+#[test]
+fn flags_open_their_records_and_follow_their_rules() {
+    let (dir, mut w, b) = open();
+    let all = b.flags(&Rules::default());
+    assert!(!all.is_empty());
+    assert!(sees(&w, &format!("See all {} flags", all.len())), "Home shows them");
+    shot(&mut w, "85-home-flags.png");
+    press(&mut w, &format!("See all {} flags", all.len()));
+    assert!(sees(&w, &format!("All flags ({})", all.len())));
+    shot(&mut w, "86-flags.png");
+    let days = all.iter().filter(|f| matches!(f.reason, Reason::Day { .. })).collect::<Vec<_>>();
+    press(&mut w, &format!("Unusual days ({})", days.len()));
+    w.get_all_by_role(Role::Link).next().unwrap().click();
+    w.run();
+    assert!(sees(&w, &totals(&b, &[&days[0].filter])));
+    press(&mut w, "◄ Back to Flags");
+
+    // The filter picks which flags show, and changes nothing about them.
+    menu(&mut w, "All sites");
+    w.get_by_role_and_label(Role::CheckBox, "Bluff Demo").click();
+    w.run();
+    close_menu(&mut w);
+    let at_bluff = all.iter().filter(|f| f.records.iter().any(|i| b.records[*i].site == "Bluff Demo")).count();
+    assert!(at_bluff < all.len());
+    assert!(sees(&w, &format!("All flags ({at_bluff})")));
+    press(&mut w, "Clear filters");
+
+    menu(&mut w, "Rules");
+    shot(&mut w, "87-flag-rules.png");
+    press(&mut w, "Unusual months, by errors or gross");
+    close_menu(&mut w);
+    let fewer = b.flags(&Rules { months: false, ..Rules::default() }).len();
+    assert!(sees(&w, &format!("All flags ({fewer})")));
+
+    // An attendant has their own.
+    let person = days[0].person;
+    let name = &b.records.iter().find(|r| r.person == person).unwrap().attendant;
+    open_page(&mut w, "Attendants");
+    press(&mut w, name);
+    let own = b.flags(&Rules { months: false, ..Rules::default() });
+    let own = own.iter().filter(|f| f.person == person).count();
+    press(&mut w, &format!("Flags ({own})"));
+    shot(&mut w, "88-attendant-flags.png");
+    w.run();
+    drop(w);
+
+    // The rules are kept for next time.
+    let mut w = window(dir.path(), [1200.0, 760.0], 1.0, Theme::Light);
+    assert!(sees(&w, &format!("See all {fewer} flags")));
+    open_page(&mut w, "Flags");
+    menu(&mut w, "Rules");
+    press(&mut w, "Use the standard rules");
+    close_menu(&mut w);
+    assert!(sees(&w, &format!("All flags ({})", all.len())));
+}
+
+fn save_as(w: &mut Window, name: &str) {
+    menu(w, "Saved views");
+    type_into(w, "Name", name);
+    let replace = sees(w, "is already saved.");
+    press(w, if replace { "Replace it with what is on screen" } else { "Save what is on screen" });
+}
+
+#[test]
+fn saved_views_come_back_as_they_were() {
+    let (dir, mut w, b) = open();
+    let shorts = Filter { kind: Kind::Shorts, ..Filter::site("Bluff Demo") };
+    menu(&mut w, "All sites");
+    press(&mut w, "Bluff Demo");
+    close_menu(&mut w);
+    menu(&mut w, "All records");
+    press(&mut w, "Shorts only");
+    close_menu(&mut w);
+    open_page(&mut w, "Trends");
+    w.get_all_by_label("Gross").next().unwrap().click();
+    w.run();
+    save_as(&mut w, "Bluff shorts");
+    press(&mut w, "Clear filters");
+
+    // Records opened from an attendant, by way of a pivot.
+    open_page(&mut w, "Pivot builder");
+    let p = b.pivot(&b.view(&[]), Field::Attendant, Some(Field::Year));
+    let person = p.rows[0].group.filter();
+    let name = b.records.iter().find(|r| person.has(r)).unwrap().attendant.clone();
+    let year = &p.cols[0].group;
+    let Group::Span(from, _) = year else { panic!() };
+    press(&mut w, &format!("{name}, {}: Errors {}", from.format("%Y"), p.cell(0, 0).unwrap().errors()));
+    save_as(&mut w, "One year");
+    w.run();
+    drop(w);
+
+    let mut w = window(dir.path(), [1200.0, 760.0], 1.0, Theme::Light);
+    menu(&mut w, "Saved views");
+    shot(&mut w, "89-saved-views.png");
+    press(&mut w, "Bluff shorts");
+    assert!(sees(&w, "Gross by month: "), "the page and measure");
+    assert!(sees(&w, "Bluff Demo ▼") && sees(&w, "Shorts only ▼"), "the filters");
+    menu(&mut w, "Saved views");
+    press(&mut w, "One year");
+    assert!(sees(&w, "All sites ▼"));
+    assert!(sees(&w, &errors_through(&b, &[&person, &year.filter()])));
+    press(&mut w, "◄ Back to the pivot builder");
+
+    // Compare them. The first filter here is the bar's own.
+    open_page(&mut w, "Compare");
+    press(&mut w, "By saved view");
+    menu(&mut w, "Choose saved views");
+    for name in ["Bluff shorts", "One year"] {
+        w.get_by_role_and_label(Role::CheckBox, name).click();
+        w.run();
+    }
+    close_menu(&mut w);
+    shot(&mut w, "90-compare-saved.png");
+    press(&mut w, "Show records: Bluff shorts, Total shorts");
+    assert!(sees(&w, &totals(&b, &[&shorts])));
+    press(&mut w, "◄ Back to Compare");
+
+    // The same name replaces, and deleting asks first.
+    save_as(&mut w, "bluff SHORTS");
+    menu(&mut w, "Saved views");
+    assert!(w.query_by_label("Bluff shorts").is_none() && sees(&w, "bluff SHORTS"));
+    press(&mut w, "Delete bluff SHORTS");
+    press(&mut w, "Keep it");
+    press(&mut w, "Delete bluff SHORTS");
+    press(&mut w, "Yes, delete it");
+    assert!(!sees(&w, "bluff SHORTS") && sees(&w, "One year"));
+}
+
+/// A view must never quietly turn into everyone because its people are gone.
+#[test]
+fn saved_views_survive_a_change_of_data() {
+    let (dir, mut w, b) = open();
+    let two: Vec<_> = b.people(&b.view(&[]), &b.view(&[])).into_iter().take(2).collect();
+    menu(&mut w, "All attendants");
+    for p in &two {
+        press(&mut w, &p.name);
+    }
+    close_menu(&mut w);
+    save_as(&mut w, "Two people");
+    w.run();
+    drop(w);
+
+    // Take the data out, and put back a version without the first of them. The
+    // rows in the database get new numbers.
+    let mut data = osd_engine::synthetic::generate(Plan::SMALL, |_| true).unwrap();
+    let mut store = Store::open(&dir.path().join(FILE_NAME), None).unwrap();
+    let batch = store.batches(BatchKind::Sample).unwrap()[0];
+    store.roll_back(batch).unwrap();
+    data.entries.reverse();
+    data.entries.retain(|e| e.attendant != two[0].name);
+    data.comments.clear();
+    let batch = store.add(Import::new(BatchKind::Sample, &data), |_| true).unwrap();
+    let now = store.books().unwrap();
+    drop(store);
+    let id = now.records.iter().find(|r| r.attendant == two[1].name).unwrap().person;
+
+    let mut w = window(dir.path(), [1200.0, 760.0], 1.0, Theme::Light);
+    menu(&mut w, "Saved views");
+    press(&mut w, "Two people");
+    assert!(sees(&w, "1 of the attendants or sites this view was saved with"));
+    open_page(&mut w, "Data table");
+    assert!(sees(&w, &totals(&now, &[&Filter::person(id)])));
+    drop(w);
+
+    let mut store = Store::open(&dir.path().join(FILE_NAME), None).unwrap();
+    store.roll_back(batch).unwrap();
+    data.entries.retain(|e| e.attendant != two[1].name);
+    store.add(Import::new(BatchKind::Sample, &data), |_| true).unwrap();
+    store.save_view("Broken", "{\"page\":\"Later\"}").unwrap();
+    drop(store);
+    let mut w = window(dir.path(), [1200.0, 760.0], 1.0, Theme::Light);
+    menu(&mut w, "Saved views");
+    for name in ["Two people", "Broken"] {
+        assert!(w.get_by_label(name).accesskit_node().is_disabled(), "{name} cannot be opened");
+    }
+}
+
+#[test]
+fn new_pages_fit_small_and_scaled_windows() {
+    for (size, scale, theme, name) in
+        [([1200.0, 760.0], 1.5, Theme::Dark, "dark-150"), ([800.0, 600.0], 1.0, Theme::Light, "small")]
+    {
+        let (_dir, mut w, _) = open_plan(Plan::SMALL, size, scale, theme);
+        shot(&mut w, &format!("91-{name}-home.png"));
+        open_page(&mut w, "Flags");
+        shot(&mut w, &format!("91-{name}-flags.png"));
+        open_page(&mut w, "Pivot builder");
+        press(&mut w, "Shaded table");
+        shot(&mut w, &format!("91-{name}-pivot.png"));
+        // The Tab key reaches cells that are out of sight.
+        let last = w
+            .get_all_by_role(Role::Button)
+            .filter(|n| n.accesskit_node().label().is_some_and(|l| l.contains(": Errors ")));
+        last.last().unwrap().focus();
+        w.run();
+        press(&mut w, "Bars");
+        shot(&mut w, &format!("91-{name}-pivot-bars.png"));
+    }
+}
+
+#[test]
+fn full_size_pivots_and_flags_are_quick() {
+    let (_dir, mut w, _) = open_plan(Plan::FULL, [1200.0, 760.0], 1.0, Theme::Light);
+    let time = |w: &mut Window, what: &str, act: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        act(w);
+        let took = start.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took < Duration::from_secs(1), "{what} took {took:?}");
+    };
+    shot(&mut w, "92-full-home.png");
+    time(&mut w, "Flags", &|w| open_page(w, "Flags"));
+    shot(&mut w, "92-full-flags.png");
+    menu(&mut w, "Rules");
+    time(&mut w, "New rules", &|w| press(w, "Many errors on one weekday"));
+    close_menu(&mut w);
+    time(&mut w, "Pivot", &|w| open_page(w, "Pivot builder"));
+    shot(&mut w, "92-full-pivot.png");
+    press(&mut w, "Shaded table");
+    menu(&mut w, "Rows: Attendant");
+    time(&mut w, "By day", &|w| {
+        w.get_by_role_and_label(Role::RadioButton, "Day").click();
+        w.run();
+    });
+    close_menu(&mut w);
+    menu(&mut w, "Columns: Year");
+    time(&mut w, "Day by attendant", &|w| press(w, "Attendant"));
+    close_menu(&mut w);
+    shot(&mut w, "92-full-pivot-day.png");
+    time(&mut w, "Lines", &|w| press(w, "Lines"));
+    shot(&mut w, "92-full-pivot-lines.png");
+}
+
+/// No page may hide behind the buttons under the list.
+#[test]
+fn the_sidebar_reaches_every_page_in_a_short_window() {
+    let (_dir, mut w, _) = open_plan(Plan::SMALL, [1200.0, 760.0], 1.5, Theme::Light);
+    w.get_by_role_and_label(Role::Button, "Names").focus();
+    w.run();
+    let names = w.get_by_role_and_label(Role::Button, "Names").rect();
+    let theme = w.get_by_label("Use dark theme").rect();
+    assert!(names.max.y <= theme.min.y, "{names:?} {theme:?}");
+    shot(&mut w, "93-sidebar.png");
+    open_page(&mut w, "Names");
+    assert!(!sees(&w, "All sites ▼"));
 }

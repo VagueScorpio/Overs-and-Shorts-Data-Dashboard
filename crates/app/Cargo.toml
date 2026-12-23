@@ -13,6 +13,8 @@ osd-engine.workspace = true
 osd-import.workspace = true
 osd-storage.workspace = true
 chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu"] }
 egui_extras = "0.38.1"
 rfd = "0.18.0"

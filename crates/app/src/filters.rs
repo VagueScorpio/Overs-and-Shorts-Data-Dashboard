@@ -77,6 +77,19 @@ impl FilterBar {
         *self = FilterBar::default();
     }
 
+    pub fn set(&mut self, filter: Filter) {
+        let day = |d: Option<NaiveDate>| d.map(typed_date).unwrap_or_default();
+        let cents = |c: Option<Cents>| c.map(|c| c.to_string()).unwrap_or_default();
+        *self = FilterBar {
+            from: day(filter.from),
+            to: day(filter.to),
+            least: cents(filter.least),
+            most: cents(filter.most),
+            find: String::new(),
+            filter,
+        };
+    }
+
     /// Lets go of sites and people that are no longer there.
     pub fn keep_known(&mut self, choices: &Choices) {
         self.filter.sites.retain(|s| choices.sites.contains(s));
@@ -195,7 +208,7 @@ impl FilterBar {
             });
             if let Some((from, to)) = span {
                 (self.filter.from, self.filter.to) = (from, to);
-                let typed = |d: Option<NaiveDate>| d.map(|d| d.format("%-m/%-d/%Y").to_string()).unwrap_or_default();
+                let typed = |d: Option<NaiveDate>| d.map(typed_date).unwrap_or_default();
                 (self.from, self.to) = (typed(from), typed(to));
             }
             text_limit(ui, "From", &mut self.from, &mut self.filter.from, read_date, "a date such as 3/14/2024");
@@ -223,6 +236,11 @@ impl FilterBar {
             }
         });
     }
+}
+
+/// A date as someone would type it.
+fn typed_date(d: NaiveDate) -> String {
+    d.format("%-m/%-d/%Y").to_string()
 }
 
 /// `3/14/2024` or `2024-03-14`. Two-digit years are refused, not guessed.

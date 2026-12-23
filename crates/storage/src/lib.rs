@@ -21,7 +21,7 @@ pub use people::PersonRow;
 pub const FILE_NAME: &str = "over-short.db";
 
 /// Each step takes the database from version `index` to `index + 1`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("version2.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("version2.sql"), include_str!("version3.sql")];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {

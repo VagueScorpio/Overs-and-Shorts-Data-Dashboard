@@ -2,9 +2,10 @@
 
 use crate::{Cents, Receipt, Record, Remark};
 use chrono::{Datelike, NaiveDate};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Kind {
     #[default]
     All,
@@ -16,7 +17,7 @@ pub enum Kind {
 }
 
 /// Some of the days in every month.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Part {
     /// From this day of the month to that one. Both ends count.
     Days(u32, u32),
@@ -27,7 +28,8 @@ pub enum Part {
 }
 
 /// Anything left empty lets everything through.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Filter {
     pub sites: BTreeSet<String>,
     /// [`Record::person`] numbers.
@@ -38,6 +40,8 @@ pub struct Filter {
     /// Sunday first. None ticked means any day.
     pub weekdays: [bool; 7],
     pub part: Option<Part>,
+    /// One month of every year, 1 to 12.
+    pub month: Option<u32>,
     pub kind: Kind,
     /// Limits on the size of an amount, over or short. Both ends count.
     pub least: Option<Cents>,
@@ -75,7 +79,7 @@ impl Filter {
 
     /// Streaks only make sense when no day between the first and last is hidden.
     pub fn hides_days(&self) -> bool {
-        self.picks_records() || self.weekdays.contains(&true) || self.part.is_some()
+        self.picks_records() || self.weekdays.contains(&true) || self.part.is_some() || self.month.is_some()
     }
 
     pub fn has_day(&self, day: NaiveDate) -> bool {
@@ -83,6 +87,7 @@ impl Filter {
             && self.to.is_none_or(|d| day <= d)
             && (!self.weekdays.contains(&true) || self.weekdays[day.weekday().num_days_from_sunday() as usize])
             && self.part.is_none_or(|p| p.has(day))
+            && self.month.is_none_or(|m| day.month() == m)
     }
 
     pub(crate) fn place_and_day(&self, site: &str, day: NaiveDate) -> bool {

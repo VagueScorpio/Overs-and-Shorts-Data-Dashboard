@@ -63,6 +63,8 @@ fn load_look_and_remove() {
     w.get_by_label("Total shorts");
     shot(&mut w, "2-home-light.png");
 
+    w.get_by_label("Data table").scroll_to_me();
+    w.run();
     w.get_by_label("Data table").click();
     w.run();
     w.get_by_label("Attendant");
@@ -112,6 +114,8 @@ fn everything_fits_at_larger_scales() {
             );
         }
         shot(&mut w, &format!("5-home-{scale}.png"));
+        w.get_by_label("Data table").scroll_to_me();
+        w.run();
         w.get_by_label("Data table").click();
         w.run();
         let amount = w.get_by_label("Amount").rect();
@@ -210,6 +214,8 @@ fn keys_scroll_the_data_table() {
     w.run();
     w.get_by_label("Load sample data").click();
     wait(&mut w);
+    w.get_by_label("Data table").scroll_to_me();
+    w.run();
     w.get_by_label("Data table").click();
     w.run();
     let sees = |w: &Window, day: &str| w.query_all_by_label_contains(day).count() > 0;
@@ -238,6 +244,8 @@ fn amounts_show_in_the_smallest_window() {
     w.run();
     w.get_by_label("Load sample data").click();
     wait(&mut w);
+    w.get_by_label("Data table").scroll_to_me();
+    w.run();
     w.get_by_label("Data table").click();
     w.run();
     let amount = w.get_by_label("Amount").rect();

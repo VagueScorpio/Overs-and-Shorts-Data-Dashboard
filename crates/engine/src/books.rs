@@ -3,6 +3,7 @@
 use crate::measures::{Streaks, streaks};
 use crate::{Cents, CommentKind, Filter, Summary};
 use chrono::{Datelike, Days, NaiveDate};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One attendant on one day, ready to show.
@@ -135,7 +136,7 @@ pub struct SiteLine {
     pub takings: Takings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Period {
     Day,
     /// Sunday to Saturday.

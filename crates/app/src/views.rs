@@ -2,25 +2,33 @@
 //! The engine works out every number here. A click on one opens its records.
 
 use crate::compare::Compare;
+use crate::dashboard::Page;
 use crate::filters::{Choices, FilterBar};
+use crate::flags::Flags;
 use crate::grid::{Cell, Col, Grid};
 use crate::lens::{self, Lens};
 use crate::look::{amount_color, count, percent, scrolled};
+use crate::pivot::PivotPage;
+use crate::saved::{self, Drill, Saved, Shelf};
 use chrono::NaiveDate;
 use eframe::egui::{self, RichText, Sense, Ui};
 use osd_engine::{
     Books, Cents, CommentKind, Filter, Kind, Period, PeriodLine, PersonLine, SiteLine, Streak, Streaks, Summary,
     Takings, View,
 };
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 /// Where a click leads.
 pub enum Go {
-    Records(String, Filter),
-    Receipts(String, Filter),
+    /// Records that get through every filter.
+    Records(String, Vec<Filter>),
+    Receipts(String, Vec<Filter>),
     Person(i64),
     Site(String),
+    /// The page with every flag.
+    Flags,
     /// Back from the records to the page they were opened from.
     Back,
 }
@@ -40,23 +48,25 @@ impl Subject {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Tab {
     #[default]
     Summary,
     Lens(lens::Page),
+    Flags,
     Days,
     Months,
     Years,
     Comments,
 }
 
-const TABS: [(Tab, &str); 9] = [
+const TABS: [(Tab, &str); 10] = [
     (Tab::Summary, "Summary"),
     (Tab::Lens(lens::Page::Trends), "Trends"),
     (Tab::Lens(lens::Page::Calendar), "Calendar"),
     (Tab::Lens(lens::Page::Patterns), "Patterns"),
     (Tab::Lens(lens::Page::Distribution), "Distribution"),
+    (Tab::Flags, "Flags"),
     (Tab::Days, "Days"),
     (Tab::Months, "Months"),
     (Tab::Years, "Years"),
@@ -76,12 +86,8 @@ struct Profile {
     months: Vec<PeriodLine>,
     lens: Lens,
     years: Vec<PeriodLine>,
-}
-
-/// Records opened from a number, within the filter in use.
-struct Drill {
-    title: String,
-    filter: Filter,
+    /// Positions in the list of flags.
+    flags: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -101,6 +107,9 @@ pub struct Views {
     /// Charts of everything in view.
     lens: Lens,
     pub compare: Compare,
+    pivot: PivotPage,
+    pub flags: Flags,
+    pub shelf: Shelf,
     chosen: lens::Choices,
     drill: Option<Drill>,
     receipts: bool,
@@ -114,16 +123,19 @@ pub struct Views {
     sites_grid: Grid,
     periods_grid: Grid,
     remarks_grid: Grid,
+    flags_grid: Grid,
 }
 
 impl Views {
     /// Call when the data changed.
-    pub fn new_books(&mut self, books: &Books) {
+    pub fn new_books(&mut self, books: &Books, saved: &[(String, String)]) {
         self.choices = Choices::of(books);
+        self.shelf.list = saved::read(saved, books);
+        self.flags.new_books(books);
         self.bar.keep_known(&self.choices);
         self.person = self.person.filter(|p| self.choices.person(*p).is_some());
         self.site = self.site.take().filter(|s| self.choices.sites.contains(s));
-        self.compare.new_books(&self.choices);
+        self.compare.new_books(&self.choices, &self.shelf.list);
         self.drill = None;
         self.refresh(books);
     }
@@ -137,6 +149,7 @@ impl Views {
         let everyone = books.view(&[&Filter { people: BTreeSet::new(), ..filter.clone() }]);
         self.people = books.people(&self.view, &everyone);
         self.sites = books.sites(&self.view);
+        self.flags.refresh(&self.view);
         self.lens = Lens::new(books, self.view.clone(), Filter::default(), String::new());
         self.chosen.jump_to_top();
         self.profile = None;
@@ -146,7 +159,7 @@ impl Views {
     fn list(&mut self, books: &Books) {
         self.version += 1;
         self.listed = match &self.drill {
-            Some(d) => books.view(&[&self.bar.filter, &d.filter]),
+            Some(d) => books.view(&std::iter::once(&self.bar.filter).chain(&d.filters).collect::<Vec<_>>()),
             None => self.view.clone(),
         };
         self.listed_sum = books.summary(&self.listed);
@@ -165,18 +178,19 @@ impl Views {
 
     pub fn go(&mut self, go: Go, books: &Books) {
         match go {
-            Go::Records(title, filter) => {
+            Go::Records(title, filters) => {
                 self.receipts = false;
-                self.drill = Some(Drill { title, filter });
+                self.drill = Some(Drill { title, filters });
                 self.list(books);
             }
-            Go::Receipts(title, filter) => {
+            Go::Receipts(title, filters) => {
                 self.receipts = true;
-                self.drill = Some(Drill { title, filter });
+                self.drill = Some(Drill { title, filters });
                 self.list(books);
             }
             Go::Person(id) => self.open(Some(id), None),
             Go::Site(name) => self.open(None, Some(name)),
+            Go::Flags => {}
             Go::Back => {
                 self.receipts = false;
                 self.drill = None;
@@ -190,12 +204,66 @@ impl Views {
         self.tab = Tab::Summary;
         self.periods_grid.jump_to_top();
         self.remarks_grid.jump_to_top();
+        self.flags_grid.jump_to_top();
     }
 
     pub fn show_bar(&mut self, ui: &mut Ui, books: &Books) {
         if self.bar.show(ui, &self.choices, self.view.records.len(), books.records.len()) {
             self.refresh(books);
         }
+    }
+
+    /// The tables whose order a saved view keeps.
+    fn grids(&mut self) -> [(&'static str, &mut Grid); 6] {
+        [
+            ("attendants", &mut self.people_grid),
+            ("sites", &mut self.sites_grid),
+            ("records", &mut self.records_grid),
+            ("receipts", &mut self.receipts_grid),
+            ("periods", &mut self.periods_grid),
+            ("flags", &mut self.flags_grid),
+        ]
+    }
+
+    /// What is on screen, ready to save.
+    pub fn snapshot(&mut self, books: &Books, page: Page, came_from: Option<Page>) -> Saved {
+        let mut out = Saved {
+            page,
+            came_from,
+            filter: self.bar.filter.clone(),
+            person: self.person.filter(|_| page == Page::Attendants),
+            site: self.site.clone().filter(|_| page == Page::Sites),
+            tab: self.tab,
+            drill: self.drill.clone().filter(|_| page == Page::Table),
+            receipts: self.receipts,
+            lens: self.chosen.picks,
+            compare: self.compare.picks.clone(),
+            pivot: self.pivot.picks,
+            sorts: self.grids().into_iter().map(|(name, g)| (name.to_owned(), g.sort())).collect(),
+            names: Default::default(),
+        };
+        out.note_names(books);
+        out
+    }
+
+    pub fn restore(&mut self, s: Saved, books: &Books) {
+        self.bar.set(s.filter);
+        (self.person, self.site, self.tab) = (s.person, s.site, s.tab);
+        (self.drill, self.receipts) = (s.drill, s.receipts);
+        self.chosen.picks = s.lens;
+        self.compare.picks = s.compare;
+        self.compare.new_books(&self.choices, &self.shelf.list);
+        self.pivot.picks = s.pivot;
+        for (name, grid) in self.grids() {
+            grid.sort_by(s.sorts.get(name).cloned().flatten());
+        }
+        self.refresh(books);
+    }
+
+    /// Call when the saved views changed.
+    pub fn new_saved(&mut self, books: &Books, saved: &[(String, String)]) {
+        self.shelf.list = saved::read(saved, books);
+        self.compare.new_saved(&self.shelf.list);
     }
 
     /// Says so when the filter leaves nothing, and returns true.
@@ -235,6 +303,9 @@ impl Views {
             count(self.people.len() as u64),
             count(self.sites.len() as u64),
         ));
+        ui.add_space(16.0);
+        let go = go.or(self.flags.show_newest(ui, &self.choices));
+        ui.add_space(12.0);
         go
     }
 
@@ -251,7 +322,33 @@ impl Views {
     pub fn show_compare(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
         ui.add_space(8.0);
         ui.heading("Compare");
-        self.compare.show(ui, books, &self.bar.filter, &self.choices, self.version)
+        self.compare.show(ui, books, &self.bar.filter, &self.choices, &self.shelf.list, self.version)
+    }
+
+    pub fn show_pivot(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        ui.add_space(8.0);
+        ui.heading("Pivot builder");
+        if self.nothing(ui, books) {
+            return None;
+        }
+        self.pivot.show(ui, books, &self.view, &self.choices, self.version)
+    }
+
+    /// Returns where to go, and true if the user changed the rules.
+    pub fn show_flags(&mut self, ui: &mut Ui, books: &Books) -> (Option<Go>, bool) {
+        ui.add_space(8.0);
+        ui.heading("Flags");
+        if self.nothing(ui, books) {
+            return (None, false);
+        }
+        let (go, changed) = self.flags.show(ui, books, &self.choices, self.version);
+        if changed {
+            self.flags.new_books(books);
+            self.flags.refresh(&self.view);
+            self.version += 1;
+            self.profile = None;
+        }
+        (go, changed)
     }
 
     pub fn show_people(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
@@ -358,6 +455,7 @@ impl Views {
             days: books.periods(&view, Period::Day),
             months: books.periods(&view, Period::Month),
             years: books.periods(&view, Period::Year),
+            flags: self.flags.in_view(&view),
             lens: Lens::new(books, view.clone(), subject.filter(), title.clone()),
             title,
             subject,
@@ -401,6 +499,7 @@ impl Views {
             for (tab, name) in TABS {
                 let name = match tab {
                     Tab::Comments => format!("{name} ({})", count(p.view.remarks.len() as u64)),
+                    Tab::Flags => format!("{name} ({})", count(p.flags.len() as u64)),
                     _ => name.to_owned(),
                 };
                 if ui.selectable_label(self.tab == tab, name).clicked() {
@@ -426,6 +525,10 @@ impl Views {
                 go
             }
             Tab::Lens(page) => p.lens.show(ui, page, self.version, &mut self.chosen, books),
+            Tab::Flags => {
+                let grid = &mut self.flags_grid;
+                self.flags.show_some(ui, grid, &p.flags, books, &self.choices, self.version, is_site)
+            }
             Tab::Days => self.show_periods(ui, p, &p.days, "%a %b %-d, %Y", "Day"),
             Tab::Months => self.show_periods(ui, p, &p.months, "%B %Y", "Month"),
             Tab::Years => self.show_periods(ui, p, &p.years, "%Y", "Year"),
@@ -484,7 +587,7 @@ impl Views {
         clicked.map(|r| {
             let l = line(r);
             let filter = Filter { from: Some(l.from), to: Some(l.to), ..p.subject.filter() };
-            Go::Records(format!("{}, {}", p.title, label(l)), filter)
+            Go::Records(format!("{}, {}", p.title, label(l)), vec![filter])
         })
     }
 
@@ -891,9 +994,9 @@ fn cards(ui: &mut Ui, id: &str, list: Vec<Card>, who: &str, base: &Filter, go: &
                     *go = match &c.behind {
                         Some(Behind::Records(f)) => Some(Go::Records(
                             title,
-                            Filter { sites: base.sites.clone(), people: base.people.clone(), ..f.clone() },
+                            vec![Filter { sites: base.sites.clone(), people: base.people.clone(), ..f.clone() }],
                         )),
-                        Some(Behind::Receipts) => Some(Go::Receipts(title, base.clone())),
+                        Some(Behind::Receipts) => Some(Go::Receipts(title, vec![base.clone()])),
                         None => None,
                     };
                 }

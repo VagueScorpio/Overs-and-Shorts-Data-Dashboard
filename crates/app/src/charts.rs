@@ -77,6 +77,16 @@ pub enum Ink {
     Plain,
 }
 
+/// What the numbers in a chart are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Count,
+    /// In cents.
+    Money,
+    /// In hundredths of a percent.
+    Percent,
+}
+
 pub struct Column {
     /// Under the bar, when there is room.
     pub label: String,
@@ -98,11 +108,14 @@ pub struct Columns<'a> {
     /// A line over the bars, and what it is called.
     pub line: Option<(&'a str, &'a [Option<f64>])>,
     pub ink: Ink,
-    /// Cents if true, otherwise a count.
-    pub money: bool,
+    pub unit: Unit,
     pub height: f32,
     /// Write each bar's value on it. Only for a few bars.
     pub values: bool,
+    /// Join the values with a line in place of bars.
+    pub joined: bool,
+    /// The lowest and highest value to leave room for, so charts can match.
+    pub scale: Option<(i64, i64)>,
 }
 
 /// A round number at or above `rough`: 1, 2 or 5 and zeros.
@@ -121,8 +134,12 @@ fn crisp(ui: &Ui, y: f32) -> f32 {
     ((y * scale).floor() + 0.5) / scale
 }
 
-fn number(value: i64, is_money: bool) -> String {
-    if is_money { money(Cents(value)) } else { count(value.unsigned_abs()) }
+fn number(value: i64, unit: Unit) -> String {
+    match unit {
+        Unit::Money => money(Cents(value)),
+        Unit::Count => count(value.unsigned_abs()),
+        Unit::Percent => format!("{}%", value as f64 / 100.0),
+    }
 }
 
 /// A row of small samples that say what each color means.
@@ -153,13 +170,14 @@ impl Columns<'_> {
             legend(ui, &[(ink.accent, false, "Each day"), (ui.visuals().text_color(), true, name)]);
         }
         let on_line = self.line.iter().flat_map(|(_, l)| l.iter().flatten().copied());
-        let top = self.columns.iter().map(|c| c.up as f64).chain(on_line.clone()).fold(0.0, f64::max);
-        let bottom = self.columns.iter().map(|c| c.down as f64).chain(on_line).fold(0.0, f64::min);
-        let step = round_step((top - bottom) / 5.0, if self.money { 10.0 } else { 1.0 });
+        let (low, high) = self.scale.unwrap_or_default();
+        let top = self.columns.iter().map(|c| c.up as f64).chain(on_line.clone()).fold(high as f64, f64::max);
+        let bottom = self.columns.iter().map(|c| c.down as f64).chain(on_line).fold(low as f64, f64::min);
+        let step = round_step((top - bottom) / 5.0, if self.unit == Unit::Count { 1.0 } else { 10.0 });
         let (first, last) = ((bottom / step).floor() as i64, ((top / step).ceil() as i64).max(1));
         let ticks: Vec<_> = (first..=last).map(|n| (n as f64 * step) as i64).collect();
         let (floor, ceiling) = (first as f64 * step, last as f64 * step);
-        let names: Vec<_> = ticks.iter().map(|t| number(*t, self.money)).collect();
+        let names: Vec<_> = ticks.iter().map(|t| number(*t, self.unit)).collect();
         let axis = names.iter().map(|n| text_width(ui, n)).fold(0.0, f32::max) + 8.0;
         // Room for a value above the highest bar and below the lowest.
         let margin = if self.values { 18.0 } else { 8.0 };
@@ -172,7 +190,8 @@ impl Columns<'_> {
             let plot = side.y_range().shrink(margin).min..=(side.max.y - labels - margin);
             let y = |v: f64| egui::remap(v as f32, floor as f32..=ceiling as f32, *plot.end()..=*plot.start());
             for (tick, name) in ticks.iter().zip(&names) {
-                let color = if self.money { amount_color(ui, Cents(*tick)) } else { ui.visuals().text_color() };
+                let color =
+                    if self.unit == Unit::Money { amount_color(ui, Cents(*tick)) } else { ui.visuals().text_color() };
                 let at = pos2(side.max.x - 6.0, y(*tick as f64));
                 ui.painter().text(at, Align2::RIGHT_CENTER, name, SMALL, color);
             }
@@ -228,6 +247,9 @@ impl Columns<'_> {
                 unknown(paint, Rect::from_x_y_ranges(left(i)..=left(i) + slot, rect.min.y..=foot), ink);
                 continue;
             }
+            if self.joined {
+                continue;
+            }
             let round = (bar / 3.0).min(4.0) as u8;
             let across = x - bar / 2.0..=x + bar / 2.0;
             let (up, down) = if self.ink == Ink::Plain { (ink.accent, ink.accent) } else { (ink.over, ink.short) };
@@ -244,8 +266,9 @@ impl Columns<'_> {
                 paint.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: round, se: round }, down);
             }
             if self.values {
-                let text =
-                    |v: i64| (number(v, self.money), amount_color(ui, if self.money { Cents(v) } else { Cents(0) }));
+                let text = |v: i64| {
+                    (number(v, self.unit), amount_color(ui, if self.unit == Unit::Money { Cents(v) } else { Cents(0) }))
+                };
                 if c.up > 0 || c.down == 0 {
                     let (t, color) = text(c.up);
                     paint.text(pos2(x, y(c.up as f64) - 3.0), Align2::CENTER_BOTTOM, t, SMALL, color);
@@ -265,6 +288,19 @@ impl Columns<'_> {
                     None => {
                         paint.add(Shape::line(std::mem::take(&mut run), Stroke::new(2.0, color)));
                     }
+                }
+            }
+        }
+        if self.joined {
+            let at = |i: usize| pos2(left(i) + slot / 2.0, y((all[i].up + all[i].down) as f64));
+            let near = start.saturating_sub(1)..(end + 1).min(all.len());
+            for i in near.clone().filter(|i| all[*i].known) {
+                if i + 1 < near.end && all[i + 1].known {
+                    paint.line_segment([at(i), at(i + 1)], Stroke::new(2.0, ink.accent));
+                }
+                let alone = (i == 0 || !all[i - 1].known) && all.get(i + 1).is_none_or(|c| !c.known);
+                if slot >= 14.0 || alone || aim.at == Some(i) {
+                    paint.circle_filled(at(i), if slot >= 14.0 { 4.0 } else { 3.0 }, ink.accent);
                 }
             }
         }

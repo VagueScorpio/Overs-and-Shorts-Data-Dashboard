@@ -65,7 +65,7 @@ const HEADER_HEIGHT: f32 = 26.0;
 #[derive(Default)]
 pub struct Grid {
     /// Column name, and whether the biggest or latest comes first.
-    sort: Option<(&'static str, bool)>,
+    sort: Option<(String, bool)>,
     order: Vec<usize>,
     /// What `order` was worked out for.
     made_for: Option<(u64, usize)>,
@@ -79,6 +79,16 @@ pub struct Grid {
 impl Grid {
     pub fn jump_to_top(&mut self) {
         self.dragged = Some(0.0);
+    }
+
+    pub fn sort(&self) -> Option<(String, bool)> {
+        self.sort.clone()
+    }
+
+    pub fn sort_by(&mut self, sort: Option<(String, bool)>) {
+        self.sort = sort;
+        self.made_for = None;
+        self.jump_to_top();
     }
 
     /// Where the keyboard or scroll bar asks to go, if anywhere.
@@ -117,8 +127,8 @@ impl Grid {
         self.made_for = Some((version, rows));
         self.order = (0..rows).collect();
         // A sort by a column that is now hidden is dropped.
-        self.sort = self.sort.filter(|(name, _)| cols.iter().any(|c| c.name == *name));
-        if let Some((name, down)) = self.sort {
+        self.sort = self.sort.take().filter(|(name, _)| cols.iter().any(|c| c.name == name));
+        if let Some((name, down)) = &self.sort {
             let keys: Vec<_> = (0..rows).map(|r| cell(r, name).key()).collect();
             self.order.sort_by(|a, b| {
                 let (a, b) = (&keys[*a], &keys[*b]);
@@ -126,7 +136,7 @@ impl Grid {
                     (true, true) => Ordering::Equal,
                     (true, false) => Ordering::Greater,
                     (false, true) => Ordering::Less,
-                    _ if down => b.cmp(a),
+                    _ if *down => b.cmp(a),
                     _ => a.cmp(b),
                 }
             });
@@ -185,7 +195,7 @@ impl Grid {
                     table
                         .header(HEADER_HEIGHT, |mut h| {
                             for c in cols {
-                                let down = self.sort.filter(|(name, _)| *name == c.name).map(|(_, down)| down);
+                                let down = self.sort.as_ref().filter(|(name, _)| name == c.name).map(|(_, down)| *down);
                                 h.col(|ui| {
                                     let layout = if c.number {
                                         Layout::right_to_left(Align::Center)
@@ -199,7 +209,7 @@ impl Grid {
                                         let help = format!("{}\nClick to sort.", c.help);
                                         let button = egui::Button::new(name).frame(false);
                                         if ui.add(button).on_hover_text(help.trim_start()).clicked() {
-                                            sort_by = Some((c.name, down.map_or(c.number, |d| !d)));
+                                            sort_by = Some((c.name.to_owned(), down.map_or(c.number, |d| !d)));
                                         }
                                         if let Some(down) = down {
                                             ui.label(if down { "▼" } else { "▲" });
@@ -256,9 +266,7 @@ impl Grid {
             }
         }
         if let Some(sort) = sort_by {
-            self.sort = Some(sort);
-            self.made_for = None;
-            self.jump_to_top();
+            self.sort_by(Some(sort));
             ui.ctx().request_repaint();
         }
         clicked
