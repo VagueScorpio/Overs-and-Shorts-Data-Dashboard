@@ -2,13 +2,14 @@
 //! That gives encryption, backup and recovery a single file to protect.
 
 use chrono::{NaiveDate, SecondsFormat, Utc};
-use osd_engine::{Cents, CommentKind, Dataset, name_key};
+use osd_engine::{CommentKind, Dataset, name_key};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
+mod books;
 mod compare;
 mod imports;
 mod people;
@@ -104,19 +105,6 @@ impl BatchKind {
             BatchKind::Import => "import",
         }
     }
-}
-
-/// One stored figure, ready to show.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EntryRow {
-    pub id: i64,
-    pub day: NaiveDate,
-    pub site: String,
-    pub attendant: String,
-    pub amount: Cents,
-    pub file: String,
-    pub tab: String,
-    pub cell: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -340,31 +328,6 @@ impl Store {
                 })
             },
         )?)
-    }
-
-    /// Every figure in view, newest first.
-    pub fn entries(&self) -> Result<Vec<EntryRow>> {
-        let mut q = self.db.prepare(
-            "SELECT e.id, e.day, s.name, p.name, e.cents, f.name, e.tab, e.cell
-             FROM entry e JOIN attendant a ON a.id = e.attendant_id JOIN site s ON s.id = a.site_id
-             JOIN attendant p ON p.id = a.person_id JOIN source_file f ON f.id = e.file_id
-             WHERE e.live ORDER BY e.day DESC, s.name, p.name",
-        )?;
-        let rows = q
-            .query_map([], |r| {
-                Ok(EntryRow {
-                    id: r.get(0)?,
-                    day: day_at(r, 1)?,
-                    site: r.get(2)?,
-                    attendant: r.get(3)?,
-                    amount: Cents(r.get(4)?),
-                    file: r.get(5)?,
-                    tab: r.get(6)?,
-                    cell: r.get(7)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
     }
 
     /// SQLite's own check of the whole file.

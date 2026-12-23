@@ -23,14 +23,16 @@ pub fn set_look(ctx: &egui::Context) {
 }
 
 /// The built-in font covers Western European letters. Names can need more, so
-/// fall back to the font Windows itself uses. Without it, those letters show as
-/// boxes and nothing else changes.
+/// fall back to the fonts Windows itself uses, and comments can hold symbols and
+/// emoji. Without them, those show as boxes and nothing else changes.
 fn add_windows_font(ctx: &egui::Context) {
     use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
     let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_default();
-    if let Ok(bytes) = std::fs::read(windows.join("Fonts").join("segoeui.ttf")) {
-        let family = InsertFontFamily { family: egui::FontFamily::Proportional, priority: FontPriority::Lowest };
-        ctx.add_font(FontInsert::new("Segoe UI", egui::FontData::from_owned(bytes), vec![family]));
+    for (name, file) in [("Segoe UI", "segoeui.ttf"), ("Segoe UI Symbol", "seguisym.ttf")] {
+        if let Ok(bytes) = std::fs::read(windows.join("Fonts").join(file)) {
+            let family = InsertFontFamily { family: egui::FontFamily::Proportional, priority: FontPriority::Lowest };
+            ctx.add_font(FontInsert::new(name, egui::FontData::from_owned(bytes), vec![family]));
+        }
     }
 }
 
@@ -47,4 +49,13 @@ pub fn count(n: u64) -> String {
     // Money already has thousands separators, so borrow them.
     let text = Cents(n as i64 * 100).to_string();
     text.trim_end_matches(".00").to_owned()
+}
+
+/// `12.3%`, with more places for small shares so they do not all read 0.0%.
+pub fn percent(share: Option<f64>) -> String {
+    match share {
+        None => "—".to_owned(),
+        Some(s) if s != 0.0 && s.abs() < 0.01 => format!("{:.3}%", s * 100.0),
+        Some(s) => format!("{:.1}%", s * 100.0),
+    }
 }

@@ -1,7 +1,7 @@
 use chrono::{Datelike, NaiveDate};
 use osd_engine::model::SourceFile;
 use osd_engine::synthetic::{Plan, generate};
-use osd_engine::{CellRef, Cents, Comment, CommentKind, Dataset, Entry, SiteDay, Summary};
+use osd_engine::{CellRef, Cents, Comment, CommentKind, Dataset, Entry, Filter, Period, SiteDay, Summary};
 use osd_storage::{BatchKind, Change, DataKey, FILE_NAME, Import, NameAnswer, StorageError, Store};
 use std::fs;
 use std::path::Path;
@@ -152,15 +152,37 @@ fn full_size_data_is_quick() {
         let mut store = Store::open(&dir.path().join(FILE_NAME), key.as_ref()).unwrap();
         store.add(Import::new(BatchKind::Sample, &data), |_| true).unwrap();
         let start = Instant::now();
-        let rows = store.entries().unwrap();
+        let books = store.books().unwrap();
         let loaded = start.elapsed();
-        let start = Instant::now();
-        let shorts =
-            Summary::of(rows.iter().filter(|r| r.site == rows[0].site && r.amount < Cents(-500)).map(|r| r.amount));
-        let filtered = start.elapsed();
-        println!("encrypted {}: {} rows loaded in {loaded:?}, filtered in {filtered:?}", key.is_some(), rows.len());
-        assert!(shorts.errors() > 0);
-        assert!(filtered < Duration::from_secs(1));
+        // Everything a page needs, after a change to the filter.
+        let filter = Filter { least: Some(Cents(100)), ..Filter::site(&books.records[0].site) };
+        for filter in [Filter::default(), filter] {
+            let start = Instant::now();
+            let view = books.view(&[&filter]);
+            let sum = books.summary(&view);
+            let (people, sites) = (books.people(&view, &view), books.sites(&view));
+            let days = books.periods(&view, Period::Day);
+            books.streaks(&view);
+            let filtered = start.elapsed();
+            println!(
+                "encrypted {}: {} rows loaded in {loaded:?}, filtered in {filtered:?}",
+                key.is_some(),
+                books.records.len()
+            );
+            assert!(filtered < Duration::from_secs(1));
+            // Attendant, site and day totals all agree with the whole.
+            for parts in [
+                people.iter().map(|p| p.sum).collect::<Vec<_>>(),
+                sites.iter().map(|s| s.sum).collect(),
+                days.iter().map(|d| d.sum).collect(),
+            ] {
+                let whole = parts.into_iter().fold(Summary::default(), |mut a, p| {
+                    a.merge(p);
+                    a
+                });
+                assert!(whole == sum && sum.errors() > 0);
+            }
+        }
     }
 }
 
@@ -445,4 +467,33 @@ fn version_1_files_are_upgraded() {
     assert_eq!(seen(&store), [("Aster Testwell".into(), 1, -150)]);
     store.roll_back(4).unwrap();
     assert_eq!(store.counts().unwrap(), Default::default());
+}
+
+#[test]
+fn books_hold_receipts_comments_and_covered_days() {
+    let (_dir, mut store) = new_store();
+    put(&mut store, &figures("S", &[("Jon Demo", 1, 100), ("John Demo", 2, 200)]));
+    let people = store.people().unwrap();
+    let id = |name: &str| people.iter().find(|p| p.name == name).unwrap().id;
+    let john = id("John Demo");
+    store.join(id("Jon Demo"), john).unwrap();
+
+    let b = store.books().unwrap();
+    assert_eq!(b.records.iter().map(|r| (r.person, r.day)).collect::<Vec<_>>(), [(john, day(2)), (john, day(1))]);
+    assert_eq!(b.records.iter().map(|r| r.comment.as_str()).collect::<Vec<_>>(), ["", "Recounted"]);
+    let r = &b.receipts[0];
+    assert_eq!((r.cash, r.card, r.cash_cell.as_str(), r.card_cells.as_str()), (Cents(100), Cents(2), "B2", "Y5-AD5"));
+    let c = &b.remarks[0];
+    assert_eq!((c.person, c.attendant.as_str(), c.text.as_str()), (Some(john), "John Demo", "Recounted"));
+    assert_eq!(b.covered["S"].len(), 5);
+
+    // A newer import with other figures takes over, comments included.
+    let mut newer = figures("S", &[("John Demo", 3, -50)]);
+    newer.comments.clear();
+    let batch = put(&mut store, &newer);
+    let b = store.books().unwrap();
+    assert_eq!((b.records.len(), b.receipts.len(), b.remarks.len()), (1, 1, 0));
+    assert!(b.records[0].comment.is_empty());
+    store.roll_back(batch).unwrap();
+    assert_eq!(store.books().unwrap().remarks.len(), 1);
 }

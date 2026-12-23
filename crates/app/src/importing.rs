@@ -1,4 +1,4 @@
-//! What happens behind the import wizard and the Imports and People pages.
+//! What happens behind the import wizard and the Imports and Names pages.
 
 use crate::dashboard::{Dashboard, Done, Page, Stage};
 use crate::folder;
@@ -309,6 +309,7 @@ impl Dashboard {
             ),
             e => text(e),
         });
+        self.views.new_books(&s.books);
     }
 }
 

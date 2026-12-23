@@ -1,0 +1,102 @@
+//! Filters. Every page looks at the data through the same filter.
+
+use crate::{Cents, Receipt, Record, Remark};
+use chrono::{Datelike, NaiveDate};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    All,
+    Errors,
+    Overs,
+    Shorts,
+    /// A figure of 0.00.
+    Clean,
+}
+
+/// Anything left empty lets everything through.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub sites: BTreeSet<String>,
+    /// [`Record::person`] numbers.
+    pub people: BTreeSet<i64>,
+    /// Both ends count.
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    /// Sunday first. None ticked means any day.
+    pub weekdays: [bool; 7],
+    pub kind: Kind,
+    /// Limits on the size of an amount, over or short. Both ends count.
+    pub least: Option<Cents>,
+    pub most: Option<Cents>,
+    pub commented: Option<bool>,
+}
+
+impl Filter {
+    pub fn person(id: i64) -> Filter {
+        Filter { people: [id].into(), ..Filter::default() }
+    }
+    pub fn site(name: &str) -> Filter {
+        Filter { sites: [name.to_owned()].into(), ..Filter::default() }
+    }
+    pub fn kind(kind: Kind) -> Filter {
+        Filter { kind, ..Filter::default() }
+    }
+    pub fn days(from: NaiveDate, to: NaiveDate) -> Filter {
+        Filter { from: Some(from), to: Some(to), ..Filter::default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Filter::default()
+    }
+
+    /// True if it can hide some records of a site's day and keep others.
+    pub fn splits_days(&self) -> bool {
+        !self.people.is_empty() || self.picks_records()
+    }
+
+    /// True if it judges records by their amount or comment.
+    pub fn picks_records(&self) -> bool {
+        self.kind != Kind::All || self.least.is_some() || self.most.is_some() || self.commented.is_some()
+    }
+
+    /// Streaks only make sense when no day between the first and last is hidden.
+    pub fn hides_days(&self) -> bool {
+        self.picks_records() || self.weekdays.contains(&true)
+    }
+
+    fn place_and_day(&self, site: &str, day: NaiveDate) -> bool {
+        (self.sites.is_empty() || self.sites.contains(site))
+            && self.from.is_none_or(|d| day >= d)
+            && self.to.is_none_or(|d| day <= d)
+            && (!self.weekdays.contains(&true) || self.weekdays[day.weekday().num_days_from_sunday() as usize])
+    }
+
+    pub fn has(&self, r: &Record) -> bool {
+        self.place_and_day(&r.site, r.day)
+            && (self.people.is_empty() || self.people.contains(&r.person))
+            && match self.kind {
+                Kind::All => true,
+                Kind::Errors => r.amount != Cents::ZERO,
+                Kind::Overs => r.amount.is_over(),
+                Kind::Shorts => r.amount.is_short(),
+                Kind::Clean => r.amount == Cents::ZERO,
+            }
+            && self.least.is_none_or(|c| r.amount.abs() >= c)
+            && self.most.is_none_or(|c| r.amount.abs() <= c)
+            && self.commented.is_none_or(|c| c != r.comment.is_empty())
+    }
+
+    /// Receipts belong to a site, so only the site and day matter.
+    pub fn has_receipt(&self, r: &Receipt) -> bool {
+        self.place_and_day(&r.site, r.day)
+    }
+
+    /// Looks at the place, person and day. [`crate::Books::view`] checks the
+    /// amount against the record the comment sits on.
+    pub(crate) fn may_have_remark(&self, r: &Remark) -> bool {
+        self.place_and_day(&r.site, r.day)
+            && (self.people.is_empty() || r.person.is_some_and(|p| self.people.contains(&p)))
+    }
+}

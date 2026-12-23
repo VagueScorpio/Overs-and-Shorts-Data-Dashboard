@@ -1,4 +1,4 @@
-//! Drives the import wizard and the Imports and People pages.
+//! Drives the import wizard and the Imports and Names pages.
 //! Set OSD_SHOTS to a folder to save pictures of each screen.
 
 mod common;
@@ -303,7 +303,7 @@ fn names_are_asked_about_joined_and_separated() {
     press(&mut w, "See what will change");
     press_button(&mut w, "Import");
 
-    press(&mut w, "People");
+    press(&mut w, "Names");
     assert!(sees(&w, "Birch Samplefeild"));
     w.get_all_by_label("Same person as…").nth(1).unwrap().click();
     w.run();

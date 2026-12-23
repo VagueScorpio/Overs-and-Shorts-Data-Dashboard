@@ -1,4 +1,4 @@
-//! The Imports and People pages.
+//! The Imports and Names pages.
 
 use crate::look::count;
 use crate::wizard::show_issues;
@@ -112,7 +112,7 @@ impl PeoplePage {
     pub fn show(&mut self, ui: &mut Ui, people: &[PersonRow], busy: bool) -> Option<PeopleAction> {
         let mut action = None;
         ui.add_space(8.0);
-        ui.heading("People");
+        ui.heading("Names");
         ui.label("One row for each spelling at each site. Join two rows if they are the same person. You can undo that at any time.");
         ui.add_space(8.0);
         ui.horizontal(|ui| {

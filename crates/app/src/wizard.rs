@@ -733,7 +733,7 @@ impl Wizard {
                 if !checked.questions.is_empty() {
                     ui.add_space(10.0);
                     ui.strong("Are these the same person?");
-                    ui.weak("The app never joins names by itself. You can change your mind later on the People page.");
+                    ui.weak("The app never joins names by itself. You can change your mind later on the Names page.");
                     for (i, q) in checked.questions.iter_mut().enumerate() {
                         ui.push_id(("question", i), |ui| {
                             ui.horizontal_wrapped(|ui| {
