@@ -7,6 +7,7 @@ Tested December 22, 2026 on Windows 11 at 125% scaling, with made-up data only.
 Three workbooks (3 years, 4 sites, 50 attendants) were picked in the file window, laid out by clicking, dragging and typing, checked, imported, viewed and undone.
 
 - All 25,619 figures and 997 of 997 comments came in, and every total agreed. The import took about a second.
+- Data made by the published version 1.0 (41,586 records) opened in version 1.1 with every total unchanged.
 - After the undo, no attendant name was left in the database file.
 
 ## Problems found
