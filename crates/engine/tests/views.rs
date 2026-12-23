@@ -27,6 +27,7 @@ fn books() -> Books {
         attendant: attendant.into(),
         amount: Cents(cents),
         comment: comment.into(),
+        note: String::new(),
         file: "f.xlsx".into(),
         tab: "T".into(),
         cell: format!("B{id}"),
@@ -81,6 +82,7 @@ fn books() -> Books {
             ("B".to_owned(), [d(2, 1), d(2, 2)].into()),
         ]
         .into(),
+        ..Books::default()
     }
 }
 

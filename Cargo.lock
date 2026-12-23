@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "osd-engine"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "osd-import"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "osd-storage"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "osd-engine",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "over-short-dashboard"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "chrono",
  "eframe",

@@ -1,7 +1,7 @@
 //! Everything in view, and the tables worked out from it.
 
 use crate::measures::{Streaks, streaks};
-use crate::{Cents, CommentKind, Filter, Summary};
+use crate::{Cents, CommentKind, Extras, Filter, Summary, When};
 use chrono::{Datelike, Days, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -18,6 +18,8 @@ pub struct Record {
     pub amount: Cents,
     /// All comments on this figure, or empty.
     pub comment: String,
+    /// Notes the user added to this figure, or empty.
+    pub note: String,
     pub file: String,
     pub tab: String,
     pub cell: String,
@@ -65,6 +67,8 @@ pub struct Books {
     pub remarks: Vec<Remark>,
     /// The days the files speak for at each site, even where cells are blank.
     pub covered: BTreeMap<String, BTreeSet<NaiveDate>>,
+    /// Set by [`Books::set_extras`].
+    pub extras: Extras,
 }
 
 /// What a filter lets through, as positions in [`Books`].
@@ -73,6 +77,8 @@ pub struct View {
     pub records: Vec<usize>,
     pub receipts: Vec<usize>,
     pub remarks: Vec<usize>,
+    pub notes: Vec<usize>,
+    pub volumes: Vec<usize>,
     /// Days that a file covers for whoever is in view, even without an error.
     /// Choosing by amount or comment does not change them.
     pub days: BTreeSet<NaiveDate>,
@@ -80,6 +86,8 @@ pub struct View {
     whole_days: bool,
     /// Streaks would be wrong, because some days are hidden.
     hides_days: bool,
+    /// Only some attendants are in view, so a site's own counts do not fit.
+    pub by_person: bool,
 }
 
 /// Receipts, and the error dollars that can be measured against them.
@@ -177,7 +185,7 @@ impl Books {
     /// A record must get through every filter given.
     pub fn view(&self, filters: &[&Filter]) -> View {
         let pick = |n: usize, ok: &dyn Fn(usize) -> bool| (0..n).filter(|i| ok(*i)).collect::<Vec<_>>();
-        let records = pick(self.records.len(), &|i| filters.iter().all(|f| f.has(&self.records[i])));
+        let records = pick(self.records.len(), &|i| filters.iter().all(|f| f.has(self, &self.records[i])));
         let judged = filters.iter().any(|f| f.picks_records());
         let kept: HashSet<_> = if judged {
             records.iter().map(|i| &self.records[*i]).map(|r| (r.person, r.site.as_str(), r.day)).collect()
@@ -185,12 +193,27 @@ impl Books {
             HashSet::new()
         };
         View {
-            receipts: pick(self.receipts.len(), &|i| filters.iter().all(|f| f.has_receipt(&self.receipts[i]))),
+            receipts: pick(self.receipts.len(), &|i| filters.iter().all(|f| f.has_receipt(self, &self.receipts[i]))),
             remarks: pick(self.remarks.len(), &|i| {
                 let r = &self.remarks[i];
-                filters.iter().all(|f| f.may_have_remark(r))
+                filters.iter().all(|f| f.may_have_remark(self, r))
                     && (!judged || r.person.is_some_and(|p| kept.contains(&(p, r.site.as_str(), r.day))))
             }),
+            notes: pick(self.extras.notes.len(), &|i| {
+                let n = &self.extras.notes[i];
+                let on_kept = || match (n.about.person, &n.about.site, n.about.when) {
+                    (Some(p), Some(site), When::Day(d)) => kept.contains(&(p, site.as_str(), d)),
+                    _ => false,
+                };
+                filters.iter().all(|f| f.takes_note(self, n)) && (!judged || on_kept())
+            }),
+            volumes: pick(self.extras.volumes.len(), &|i| {
+                let v = &self.extras.volumes[i];
+                filters.iter().all(|f| {
+                    f.place_and_day(self, &v.site, v.day) && (v.person.is_none() || f.has_person(self, v.person))
+                })
+            }),
+            by_person: filters.iter().any(|f| f.picks_people()),
             whole_days: !filters.iter().any(|f| f.splits_days()),
             hides_days: filters.iter().any(|f| f.hides_days()),
             days: self.known_days(filters),
@@ -200,10 +223,10 @@ impl Books {
 
     /// For chosen people, days run from their first figure at a site to their last.
     fn known_days(&self, filters: &[&Filter]) -> BTreeSet<NaiveDate> {
-        let chosen = filters.iter().any(|f| !f.people.is_empty());
+        let chosen = filters.iter().any(|f| f.picks_people());
         let mut spans: BTreeMap<&str, (NaiveDate, NaiveDate)> = BTreeMap::new();
         let mut days = BTreeSet::new();
-        for r in self.records.iter().filter(|r| filters.iter().all(|f| f.has_place(r))) {
+        for r in self.records.iter().filter(|r| filters.iter().all(|f| f.has_place(self, r))) {
             let (first, last) = spans.entry(&r.site).or_insert((r.day, r.day));
             (*first, *last) = ((*first).min(r.day), (*last).max(r.day));
             days.insert(r.day);
@@ -211,7 +234,7 @@ impl Books {
         for (site, covered) in &self.covered {
             let span = spans.get(site.as_str());
             days.extend(covered.iter().filter(|d| {
-                filters.iter().all(|f| f.place_and_day(site, **d))
+                filters.iter().all(|f| f.place_and_day(self, site, **d))
                     && (!chosen || span.is_some_and(|(first, last)| (first..=last).contains(d)))
             }));
         }

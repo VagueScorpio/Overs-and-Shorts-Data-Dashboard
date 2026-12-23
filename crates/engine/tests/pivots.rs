@@ -18,6 +18,7 @@ fn books(rows: &[(&str, i64, NaiveDate, i64)]) -> Books {
         attendant: format!("P{person}"),
         amount: Cents(*cents),
         comment: String::new(),
+        note: String::new(),
         file: String::new(),
         tab: String::new(),
         cell: String::new(),

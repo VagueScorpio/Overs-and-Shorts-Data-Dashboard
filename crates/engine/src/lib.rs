@@ -2,6 +2,7 @@
 //! It has no screens and never touches the disk, so it can be tested on its own.
 
 pub mod books;
+pub mod extras;
 pub mod filter;
 pub mod flags;
 pub mod measures;
@@ -13,6 +14,10 @@ pub mod synthetic;
 pub mod trends;
 
 pub use books::{Books, Period, PeriodLine, PersonLine, Receipt, Record, Remark, SiteLine, Takings, View, share};
+pub use extras::{
+    About, Answer, Custom, Extras, FieldKind, Figure, Given, GivenRow, Happening, Info, Note, Origin, Rates, Rule,
+    Scope, Spot, Status, Val, Volume, When,
+};
 pub use filter::{Filter, Kind, Part};
 pub use flags::{Flag, Reason, Rules};
 pub use measures::{Streak, Streaks, Summary};

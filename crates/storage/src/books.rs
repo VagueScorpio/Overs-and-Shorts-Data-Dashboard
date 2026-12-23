@@ -19,7 +19,10 @@ impl Store {
                 r.comment = t.join(" | ");
             }
         }
-        Ok(Books { records, receipts: self.receipts()?, remarks, covered: self.covered()? })
+        let mut books =
+            Books { records, receipts: self.receipts()?, remarks, covered: self.covered()?, ..Books::default() };
+        books.set_extras(self.extras()?);
+        Ok(books)
     }
 
     /// Newest first. Comments are filled in by [`Self::books`].
@@ -40,6 +43,7 @@ impl Store {
                     attendant: r.get(4)?,
                     amount: Cents(r.get(5)?),
                     comment: String::new(),
+                    note: String::new(),
                     file: r.get(6)?,
                     tab: r.get(7)?,
                     cell: r.get(8)?,

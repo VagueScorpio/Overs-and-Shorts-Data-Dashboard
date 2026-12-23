@@ -11,17 +11,24 @@ use std::time::Duration;
 
 mod books;
 mod compare;
+mod extras;
 mod imports;
 mod people;
 
 pub use compare::{Change, Changes};
+pub use extras::{DocumentRow, LoadPlan, Typed};
 pub use imports::ImportRow;
 pub use people::PersonRow;
 
 pub const FILE_NAME: &str = "over-short.db";
 
 /// Each step takes the database from version `index` to `index + 1`.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("version2.sql"), include_str!("version3.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("version2.sql"),
+    include_str!("version3.sql"),
+    include_str!("version4.sql"),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -41,6 +48,16 @@ pub enum StorageError {
     MissingSource,
     #[error("That attendant is no longer in the database.")]
     NoSuchPerson,
+    #[error("That site is no longer in the database.")]
+    NoSuchSite,
+    #[error("That field is no longer in the database.")]
+    NoSuchField,
+    #[error("That document is no longer in the database.")]
+    NoSuchDocument,
+    #[error("There is already a field called \"{0}\".")]
+    FieldExists(String),
+    #[error("This needs a date.")]
+    NeedsDay,
     #[error("Cancelled. Nothing was imported.")]
     Cancelled,
     #[error("Database problem: {0}")]
@@ -162,10 +179,9 @@ impl Store {
     pub fn add(&mut self, import: Import<'_>, mut progress: impl FnMut(f32) -> bool) -> Result<i64> {
         let data = import.data;
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         tx.execute(
             "INSERT INTO batch (kind, created_at, profile, profile_json, report, keeps_missing) VALUES (?1,?2,?3,?4,?5,?6)",
-            params![import.kind.as_str(), now, import.profile, import.profile_json, import.report, import.keep_missing],
+            params![import.kind.as_str(), now(), import.profile, import.profile_json, import.report, import.keep_missing],
         )?;
         let batch = tx.last_insert_rowid();
 
@@ -279,24 +295,20 @@ impl Store {
         Ok(batch)
     }
 
-    /// Takes back one import, then drops people and sites with nothing left.
+    /// Takes back one import, then drops people and sites with nothing
+    /// left. What the user added stays, except about made-up sample names.
     pub fn roll_back(&mut self, batch: i64) -> Result<bool> {
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = |sql: &str| -> Result<Vec<i64>> {
+            Ok(tx.prepare(sql)?.query_map([batch], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let people = ids("SELECT DISTINCT e.attendant_id FROM entry e JOIN batch b ON b.id = e.batch_id
+             WHERE b.id = ?1 AND b.kind = 'sample'")?;
+        let sites = ids("SELECT DISTINCT c.site_id FROM covered c JOIN batch b ON b.id = c.batch_id
+             WHERE b.id = ?1 AND b.kind = 'sample'")?;
         let found = tx.execute("DELETE FROM batch WHERE id = ?1", [batch])? > 0;
-        // Undo reads better as "put back the older figures", so keep the people
-        // those figures belong to and drop only names with nothing left.
-        tx.execute(
-            "DELETE FROM attendant WHERE NOT EXISTS (SELECT 1 FROM entry WHERE attendant_id = attendant.id)
-             AND NOT EXISTS (SELECT 1 FROM comment WHERE attendant_id = attendant.id)",
-            [],
-        )?;
-        tx.execute(
-            "DELETE FROM site WHERE NOT EXISTS (SELECT 1 FROM attendant WHERE site_id = site.id)
-             AND NOT EXISTS (SELECT 1 FROM site_day WHERE site_id = site.id)
-             AND NOT EXISTS (SELECT 1 FROM comment WHERE site_id = site.id)
-             AND NOT EXISTS (SELECT 1 FROM covered WHERE site_id = site.id)",
-            [],
-        )?;
+        extras::forget_sample(&tx, &people, &sites)?;
+        extras::drop_unused(&tx)?;
         refresh(&tx)?;
         tx.commit()?;
         // Rebuild the file so it gives the freed space back.
@@ -356,6 +368,10 @@ fn refresh(tx: &Transaction<'_>) -> Result<()> {
         Some((site, attendant, day)) => Err(StorageError::DuplicateDay { site, attendant, day }),
         None => Ok(()),
     }
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 fn day_at(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<NaiveDate> {

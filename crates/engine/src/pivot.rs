@@ -1,7 +1,7 @@
 //! Pivots: one measure, split by whatever the user picks for rows and columns.
 
 use crate::books::{Books, Period, View};
-use crate::{Cents, Filter, Kind, Part, Summary, share};
+use crate::{Cents, Filter, Kind, Part, Rule, Scope, Summary, Val, share};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -21,6 +21,8 @@ pub enum Field {
     /// Days 1-10, 11-20 and 21 to the end.
     Third,
     Kind,
+    /// One of the user's own, by [`crate::Custom::id`].
+    Custom(i64),
 }
 
 /// One value of a field. They sort in the order to show them.
@@ -38,6 +40,13 @@ pub enum Group {
     Over,
     Short,
     Clean,
+    Custom {
+        field: i64,
+        scope: Scope,
+        /// Nothing filled in. These go last.
+        blank: bool,
+        val: Option<Val>,
+    },
 }
 
 const THIRDS: [Part; 3] = [Part::Days(1, 10), Part::Days(11, 20), Part::Days(21, 31)];
@@ -59,6 +68,10 @@ impl Group {
             Group::Over => Filter::kind(Kind::Overs),
             Group::Short => Filter::kind(Kind::Shorts),
             Group::Clean => Filter::kind(Kind::Clean),
+            Group::Custom { field, scope, blank, val } => {
+                let rule = Rule { among: val.iter().cloned().collect(), blank: *blank, ..Rule::new(*scope) };
+                Filter { fields: [(*field, rule)].into(), ..Filter::default() }
+            }
         }
     }
 }
@@ -183,6 +196,12 @@ impl Books {
             Field::Kind if r.amount.is_over() => Group::Over,
             Field::Kind if r.amount.is_short() => Group::Short,
             Field::Kind => Group::Clean,
+            Field::Custom(field) => {
+                let scope = self.extras.custom(field).map_or(Scope::Record, |c| c.scope);
+                let spot = scope.spot(Some(r.person), &r.site, Some(r.day));
+                let val = spot.and_then(|s| self.extras.answer(field, &s)).map(|a| a.val.clone());
+                Group::Custom { field, scope, blank: val.is_none(), val }
+            }
         }
     }
 

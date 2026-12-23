@@ -22,7 +22,7 @@ pub struct ImportRow {
     pub last: Option<NaiveDate>,
 }
 
-fn local(when: &str) -> String {
+pub(crate) fn local(when: &str) -> String {
     match DateTime::parse_from_rfc3339(when) {
         Ok(t) => t.with_timezone(&Local).format("%B %-d, %Y at %-I:%M %p").to_string(),
         Err(_) => when.to_owned(),
