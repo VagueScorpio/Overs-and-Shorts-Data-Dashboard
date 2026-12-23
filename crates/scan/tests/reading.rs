@@ -79,10 +79,24 @@ fn faded_and_speckled_pages_are_cleared() {
         bad.sharpen(100);
         assert!(right(&bad) >= least, "faded by {fade}");
     }
-    let bad = spoil(&PAGE, 0.88, 10);
-    let (recipe, words) = tidy_and_read(&bad, &tongue()).unwrap();
-    assert_eq!(recipe.contrast, 100, "it was not readable as it was");
-    assert!(lines(&words).contains("Cedar Mockridge"));
+    for fade in [0.8, 0.88] {
+        let (recipe, words) = tidy_and_read(&spoil(&PAGE, fade, 8), &tongue()).unwrap();
+        assert_eq!(recipe.contrast, 100, "it was not readable as it was");
+        assert!(lines(&words).contains("Cedar Mockridge") && lines(&words).contains("8,841.20"), "{}", lines(&words));
+    }
+    // The app warns about faint pages, and only about those.
+    let one_word =
+        Pages::open("a.pdf", &make_pdf(&[Page::Text(&[(72.0, 90.0, 10.0, "98")])])).unwrap().page(0).unwrap();
+    for (page, faint) in [
+        (PAGE.clone(), false),
+        (spoil(&PAGE, 0.3, 12), false),
+        (one_word, false),
+        (spoil(&Picture::white(850, 1100), 0.0, 12), false),
+        (spoil(&PAGE, 0.7, 12), true),
+        (spoil(&PAGE, 0.88, 8), true),
+    ] {
+        assert_eq!(page.is_faint(), faint);
+    }
 }
 
 #[test]

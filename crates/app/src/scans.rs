@@ -86,7 +86,7 @@ pub(crate) struct Opened {
 
 /// What the picture work hands back.
 enum Worked {
-    Shown(Recipe, Picture, Picture),
+    Shown(Recipe, Picture, Picture, bool),
     Straight(Recipe),
     /// Text for the whole page.
     Page(Recipe, String),
@@ -120,6 +120,7 @@ struct Shown {
     recipe: Recipe,
     picture: Arc<Picture>,
     small: Picture,
+    faint: bool,
     /// The large one is for looking closely.
     textures: Option<[TextureHandle; 2]>,
 }
@@ -140,6 +141,8 @@ pub struct Scan {
     drag_from: Option<Pos2>,
     /// The cell being corrected.
     looking_at: Option<Area>,
+    /// Bring this part of the page into view.
+    jump: Option<Area>,
     zoom: f32,
     side: Side,
     text: String,
@@ -171,10 +174,12 @@ impl Scan {
             original: Arc::new(o.picture),
             recipe: o.spot.as_ref().map_or(own, |s| s.recipe),
             shown: None,
+            // Close enough to read the figure a link leads to.
+            zoom: if o.spot.is_some() { 2.25 } else { 1.0 },
+            jump: o.spot.as_ref().map(|s| s.area),
             area: o.spot.map(|s| s.area),
             drag_from: None,
             looking_at: None,
-            zoom: 1.0,
             side: Side::Text,
             text: saved.map(|p| p.text.clone()).unwrap_or_default(),
             touched: false,
@@ -211,8 +216,8 @@ impl Scan {
             self.work = None;
             match done {
                 Err(why) => self.said = Some(why),
-                Ok(Worked::Shown(recipe, picture, small)) => {
-                    self.shown = Some(Shown { recipe, picture: Arc::new(picture), small, textures: None });
+                Ok(Worked::Shown(recipe, picture, small, faint)) => {
+                    self.shown = Some(Shown { recipe, picture: Arc::new(picture), small, faint, textures: None });
                 }
                 Ok(Worked::Straight(recipe)) => self.tidy(recipe),
                 Ok(Worked::Page(recipe, text)) => {
@@ -254,7 +259,8 @@ impl Scan {
                 } else {
                     picture.clone()
                 };
-                Ok(Worked::Shown(recipe, picture, small))
+                let faint = picture.is_faint();
+                Ok(Worked::Shown(recipe, picture, small, faint))
             }));
         }
     }
@@ -462,7 +468,8 @@ impl Scan {
             };
             if let Some(area) = &self.area {
                 ui.painter().rect(
-                    at(area),
+                    // A little larger, so it does not touch the figure.
+                    at(area).expand(3.0),
                     0.0,
                     accent.gamma_multiply(0.10),
                     egui::Stroke::new(2.0, accent),
@@ -472,6 +479,9 @@ impl Scan {
             if let Some(cell) = &self.looking_at {
                 let yellow = Color32::from_rgba_unmultiplied(255, 200, 0, 90);
                 ui.painter().rect_filled(at(cell).expand(3.0), 2.0, yellow);
+            }
+            if let Some(part) = self.jump.take() {
+                ui.scroll_to_rect(at(&part).expand(40.0), None);
             }
             r.on_hover_cursor(egui::CursorIcon::Crosshair);
         });
@@ -494,6 +504,9 @@ impl Scan {
         ui.weak("Drag on the page to draw a box around a part of it.");
         let help = "The PC can misread a page. Handwriting and poor scans may read badly. Compare every word and number with the picture.";
         ui.label(help);
+        if self.shown.as_ref().is_some_and(|s| s.faint) {
+            ui.strong("This page is faint, so figures may be missed. Raise the contrast, then read it.");
+        }
         if self.languages.len() > 1 {
             let now = self.languages.iter().find(|l| l.tag == self.language).map_or("", |l| &l.name).to_owned();
             menu(ui, &format!("Language: {now}"), |ui| {
@@ -604,7 +617,7 @@ impl Scan {
                 let rows = rows.into_iter().map(|r| r.into_iter().map(cell).collect()).collect();
                 Worked::Table(Table { rows, spot, checked: false })
             });
-            self.table = None;
+            (self.table, self.looking_at) = (None, None);
         }
         let table = self.table.as_mut()?;
         ui.label("3. Compare each cell with the page. The one you click is marked on the picture.");
@@ -650,7 +663,7 @@ impl Scan {
             });
         });
         if let Some(area) = look {
-            self.looking_at = area;
+            (self.looking_at, self.jump) = (area, area);
         }
         if table.rows.len() > MOST_ROWS {
             ui.label(format!("Only the first {MOST_ROWS} rows are used. Draw a box around the rest to read it next."));
@@ -709,7 +722,7 @@ impl Scans {
     /// The table is saved, so it is not offered again.
     pub fn table_used(&mut self) {
         if let Some(s) = &mut self.open {
-            s.table = None;
+            (s.table, s.looking_at) = (None, None);
         }
     }
     pub fn show(&mut self, ui: &mut Ui, a: Around<'_>) -> Option<Go> {
@@ -729,7 +742,7 @@ impl Dashboard {
     }
 
     /// Keeps what was changed on the page, marked as not checked.
-    fn keep_draft(&mut self) -> bool {
+    pub(crate) fn keep_draft(&mut self) -> bool {
         let Some(s) = self.views.documents.scans.open.as_ref().filter(|s| s.touched) else { return true };
         let edit = Edit::Page(s.document, s.row(false));
         self.save_page(edit)
@@ -821,7 +834,10 @@ impl Dashboard {
         let old = self.views.documents.scans.open.take();
         let mut new = Scan::new(o, &self.views.docs);
         if let Some(old) = old.filter(|old| old.document == new.document) {
-            (new.side, new.zoom) = (old.side, old.zoom);
+            new.side = old.side;
+            if new.jump.is_none() {
+                new.zoom = old.zoom;
+            }
         }
         self.views.documents.loader = None;
         self.views.documents.scans.open = Some(Box::new(new));

@@ -378,3 +378,22 @@ fn the_page_fits_small_and_scaled_windows() {
         shot(&mut w, &format!("107-{name}-table.png"));
     }
 }
+
+#[test]
+fn a_faint_page_is_cleared_and_said_to_be_faint() {
+    let (dir, mut w, _) = open_plan(Plan::SMALL, [1300.0, 900.0], 1.0, Theme::Light);
+    let warning = "This page is faint, so figures may be missed.";
+    attach(&mut w, &[("faint.tif", make_tiff(&[&spoil(&COUNTS, 0.8, 8)]))]);
+    press(&mut w, "Dismiss");
+    click(&mut w, "Open the pages…");
+    assert!(sees(&w, warning));
+    shot(&mut w, "108-faint.png");
+    click(&mut w, "Read the page");
+    let text = w.get_by_label("Correct the text here").accesskit_node().value().unwrap();
+    assert!(text.contains("3/16/2024 1,204 8,841.20"), "{text}");
+    assert!(!sees(&w, warning), "the contrast was raised");
+    // Closing the app keeps what was read, still marked as not checked.
+    w.state_mut().as_mut().unwrap().close();
+    let page = docs(dir.path())[0].pages[0].clone();
+    assert_eq!((page.state, page.text), (PageState::Read, text));
+}

@@ -8,6 +8,7 @@ TABLE OF CONTENTS
   5. Version 1.4 - Pivot builder, saved views and flags (December 22, 2026)
   6. Version 1.5 - Notes, info, transactions, own fields and documents
      (December 23, 2026)
+  7. Version 1.6 - Scanned page reader (December 23, 2026)
 
 
 ================================================================
@@ -279,3 +280,56 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.5.md.
+
+
+================================================================
+7. VERSION 1.6 - SCANNED PAGE READER (December 23, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - Copy your "data" folder first. This version updates the database the first
+    time it opens. After that, version 1.5 and earlier cannot open it.
+
+WHAT CHANGED
+  - Scanned PDF, PNG, JPG, TIFF and BMP files can be read, including files
+    with many pages and several files at once.
+  - When a PDF has pages without text, the app says so and offers to read them.
+  - The page picture is shown beside the text that was read. You correct the
+    text, then save it. Search finds it, and says when it is not checked yet.
+  - Tools: turn, straighten, tilt, crop, contrast and zoom. They change only
+    the view. The attached file is never changed.
+  - Take one figure: draw a box around it, read it, and say who and when it
+    is for.
+  - Take a table: draw a box around it, compare each cell with the page, then
+    say what each column holds.
+  - Every figure taken from a page links back to that page and spot.
+  - If Windows has no language for reading pages, the app says how to add one.
+  - The app says when a page is faint, because figures may be missed there.
+  - In the dark theme, the title bar no longer starts out white.
+
+WHY
+  - Some records exist only on paper. Typing them in is slow, and a figure
+    without a link to its page is hard to check later.
+
+HOW
+  - The app uses the page reader and the PDF viewer already built into
+    Windows, so it stays one exe and works offline.
+  - Think of the reader as a new helper who types up a page for you. It is
+    quick, but you proofread before anything goes in the books. Nothing it
+    reads counts until you save it.
+  - Crooked, sideways and faint pages are cleaned up before they are read.
+  - Windows sometimes splits a figure, such as "1 ,204". The app joins the
+    pieces only when a comma, a point or a full date shows they belong
+    together. "412 98" stays two figures.
+  - Page pictures are never written to disk as separate files.
+
+LIMITS
+  - Handwriting and poor scans may read badly. Compare every figure.
+  - Microsoft supports this page reader only in apps installed as a Windows
+    package. It works in this app, which is not one, but a Windows update
+    could change that. The rest of the app would keep working.
+  - Reading needs Windows 10 or later and one Windows language with text
+    recognition. Adding one needs the internet once.
+
+TESTING
+  - See docs/TEST-NOTES-v1.6.md.

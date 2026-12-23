@@ -160,7 +160,9 @@ impl Pick {
             }
             if self.time != Time::Always {
                 let label = if self.time == Time::Day { "Day" } else { "Month" };
-                field(ui, label, &mut self.date, 100.0);
+                // Not one piece, so it moves to the next line where there is no room.
+                let label = ui.label(label);
+                ui.add(egui::TextEdit::singleline(&mut self.date).desired_width(100.0)).labelled_by(label.id);
                 if self.when().is_none() {
                     ui.label(if self.time == Time::Day {
                         "Type a date such as 3/14/2024."

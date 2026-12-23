@@ -214,6 +214,7 @@ impl Dashboard {
     /// Stops any running job, then saves what is still waiting.
     pub fn close(&mut self) {
         self.job = None;
+        self.keep_draft();
         self.save_settings();
     }
 

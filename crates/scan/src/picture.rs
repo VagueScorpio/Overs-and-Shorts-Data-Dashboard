@@ -30,7 +30,7 @@ impl Area {
 
     /// True if it is too small to have been meant.
     pub fn is_tiny(&self) -> bool {
-        self.right - self.left < 0.005 || self.bottom - self.top < 0.004
+        self.right - self.left < 0.003 || self.bottom - self.top < 0.003
     }
 
     /// Where a part of this area lies on the whole page.
@@ -232,16 +232,15 @@ impl Picture {
         out
     }
 
-    /// Makes paper whiter and ink darker, from 0 to 100. Specks are hidden first,
-    /// or they would turn dark too.
-    pub fn sharpen(&mut self, amount: u8) {
-        *self = self.softened();
+    /// Finds how bright the darkest share of the dots is at most.
+    fn levels(&self) -> impl Fn(f64) -> f32 + use<> {
         let mut counts = [0usize; 256];
         for y in 0..self.height {
             (0..self.width).for_each(|x| counts[usize::from(self.light(x, y))] += 1);
         }
-        let level = |share: f64| {
-            let mut left = (self.width as f64 * self.height as f64 * share) as usize;
+        let all = self.width as f64 * self.height as f64;
+        move |share| {
+            let mut left = (all * share) as usize;
             for (i, n) in counts.iter().enumerate() {
                 if left < *n {
                     return i as f32;
@@ -249,7 +248,20 @@ impl Picture {
                 left -= n;
             }
             255.0
-        };
+        }
+    }
+
+    /// True if something is printed here, but so pale that the reader may miss some.
+    pub fn is_faint(&self) -> bool {
+        let level = self.softened().levels();
+        (20.0..110.0).contains(&(level(0.5) - level(0.0005)))
+    }
+
+    /// Makes paper whiter and ink darker, from 0 to 100. Specks are hidden first,
+    /// or they would turn dark too.
+    pub fn sharpen(&mut self, amount: u8) {
+        *self = self.softened();
+        let level = self.levels();
         // The paper is taken a little dark, so what is left of the specks goes white.
         let (ink, paper) = (level(0.004), level(0.15));
         if paper - ink < 6.0 {

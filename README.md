@@ -6,9 +6,9 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.5 adds notes, attendant info, transactions, your own fields and documents. The scanned page reader comes next.
+Version 1.6 adds the scanned page reader. Optional encryption comes next.
 
-Upgrading from 1.4 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.5 has updated.
+Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 has updated.
 
 | Version | Adds |
 |---|---|
@@ -34,6 +34,17 @@ Put the exe in a folder you can write to and open it. Everything it saves goes i
 3. Read what the checks found, see what will change, then import.
 
 Your original files are never changed. Every import can be undone on the Imports page. Notes, comments and red numbers can be read only from xlsx and xlsm files.
+
+### Reading scanned pages
+
+1. On the **Documents** page, attach a scanned PDF or a picture.
+2. Choose **Read the pages**, then **Check the pages…**.
+3. Compare the text with the page picture, correct it, and save it.
+4. To use a figure or a table, draw a box around it and say what it holds.
+
+The PC can misread a page, and handwriting and poor scans may read badly. Nothing it reads counts until you save it. Every figure you take links back to its spot on the page.
+
+This uses the page reader built into Windows 10 and later. If your PC has no language for it, the app explains how to add one. Microsoft supports this reader only in installed apps. It works in this portable one, but a Windows update could change that.
 
 ### Looking around
 
@@ -84,6 +95,7 @@ The first build takes several minutes because it compiles OpenSSL. Later builds 
 |---|---|
 | `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
 | `crates/import` | Reads spreadsheets, layout profiles, checks and the text in documents. |
+| `crates/scan` | Page pictures: cleans them up and reads them with Windows. |
 | `crates/storage` | The database, held in one file. |
 | `crates/app` | The window. It shows what the engine works out. |
 

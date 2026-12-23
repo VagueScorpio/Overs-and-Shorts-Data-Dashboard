@@ -204,10 +204,22 @@ pub fn read(picture: &Picture, language: &str) -> std::result::Result<Vec<Word>,
                 words.push(Word { text: word.Text()?.to_string(), area, line });
             }
         }
+        drop_specks(&mut words);
         join_figures(&mut words, sized.width as f32 / sized.height as f32);
         Ok(words)
     };
     read().map_err(|e| format!("Windows could not read this page. ({:#010X})", e.code().0))
+}
+
+/// Windows takes some specks for bullets. No figure has one, so one that touches a
+/// figure is dropped.
+fn drop_specks(words: &mut [Word]) {
+    for w in words {
+        let bare = w.text.trim_matches(['▪', '•', '■', '●', '□']);
+        if bare.len() < w.text.len() && bare.starts_with(|c: char| c.is_ascii_digit()) {
+            w.text = bare.to_owned();
+        }
+    }
 }
 
 /// Windows often reads `1,250.75` as `1` and `,250.75`, or `3/14/2024` as `3/1`
@@ -280,7 +292,8 @@ pub fn tidy_and_read(page: &Picture, language: &str) -> std::result::Result<(Rec
     let turned = page.turned(turns);
     let recipe = Recipe { turns, tilt: turned.leveling(), ..Recipe::default() };
     let words = read(&Recipe { turns: 0, ..recipe }.apply(&turned), language)?;
-    if sense(&words) < PLENTY {
+    // Half of a faint page can look like plenty.
+    if sense(&words) < PLENTY || page.is_faint() {
         let clear = Recipe { contrast: 100, ..Recipe::default() }.apply(page);
         let turns = upright(&clear, language)?;
         let clear = Recipe { turns, tilt: clear.turned(turns).leveling(), contrast: 100, crop: None };
@@ -312,6 +325,7 @@ mod tests {
             let area = Area { left, top: 0.5, right: at, bottom: 0.51 };
             words.push(Word { text: (*text).to_owned(), area, line: 0 });
         }
+        drop_specks(&mut words);
         join_figures(&mut words, 1.0);
         words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join("|")
     }
@@ -324,6 +338,8 @@ mod tests {
         assert_eq!(joined(&[("412", 0.0), ("98", 0.25)]), "412|98", "two counts are never made into one");
         assert_eq!(joined(&[("5,", 0.0), ("10", 0.42)]), "5,|10", "a real space");
         assert_eq!(joined(&[("7/11/2024", 0.0), (".75", 0.3)]), "7/11/2024|.75", "the date is complete");
+        assert_eq!(joined(&[("\u{25AA}1", 0.0), (",204", 0.3)]), "1,204");
+        assert_eq!(joined(&[("\u{2022}Lane", 0.0)]), "\u{2022}Lane", "only figures");
         assert_eq!(joined(&[("Lane", 0.0), (".5", 0.1)]), "Lane|.5");
     }
 }

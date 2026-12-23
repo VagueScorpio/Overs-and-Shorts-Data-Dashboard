@@ -1,6 +1,8 @@
 // No console window behind the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 use over_short_dashboard::{Dashboard, folder};
 
@@ -27,7 +29,10 @@ fn main() {
         TITLE,
         options,
         Box::new(|cc| {
-            Ok(Box::new(Window { dashboard: Dashboard::start(folder::beside_exe(), &cc.egui_ctx), frames: 0 }))
+            Ok(Box::new(Window {
+                dashboard: Dashboard::start(folder::beside_exe(), &cc.egui_ctx),
+                opened: Instant::now(),
+            }))
         }),
     );
     if let Err(e) = started {
@@ -41,19 +46,19 @@ fn main() {
 
 struct Window {
     dashboard: Dashboard,
-    frames: u8,
+    opened: Instant,
 }
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Windows ignores a title bar color set before the window is showing,
-        // which left white text on a white bar in the dark theme. Set it again.
-        if self.frames < 3 {
-            self.frames += 1;
+        // which left white text on a white bar in the dark theme. Showing it can
+        // take a while, so set it again for the first two seconds.
+        if self.opened.elapsed() < Duration::from_secs(2) {
             let dark = ui.visuals().dark_mode;
             let theme = if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         self.dashboard.show(ui);
         self.dashboard.open_dialog(frame, ui.ctx());
