@@ -2,7 +2,7 @@
 
 use crate::measures::{Streaks, streaks};
 use crate::{Cents, CommentKind, Filter, Summary};
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One attendant on one day, ready to show.
@@ -72,6 +72,9 @@ pub struct View {
     pub records: Vec<usize>,
     pub receipts: Vec<usize>,
     pub remarks: Vec<usize>,
+    /// Days that a file covers for whoever is in view, even without an error.
+    /// Choosing by amount or comment does not change them.
+    pub days: BTreeSet<NaiveDate>,
     /// A day with receipts but no records is still a day in view.
     whole_days: bool,
     /// Streaks would be wrong, because some days are hidden.
@@ -135,6 +138,8 @@ pub struct SiteLine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Period {
     Day,
+    /// Sunday to Saturday.
+    Week,
     Month,
     Year,
 }
@@ -154,6 +159,11 @@ impl Period {
         let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap_or(day);
         match self {
             Period::Day => (day, day),
+            Period::Week => {
+                let since = u64::from(day.weekday().num_days_from_sunday());
+                let from = day.checked_sub_days(Days::new(since)).unwrap_or(day);
+                (from, from.checked_add_days(Days::new(6)).unwrap_or(day))
+            }
             Period::Month => {
                 (date(day.year(), day.month(), 1), date(day.year(), day.month(), day.num_days_in_month().into()))
             }
@@ -182,8 +192,29 @@ impl Books {
             }),
             whole_days: !filters.iter().any(|f| f.splits_days()),
             hides_days: filters.iter().any(|f| f.hides_days()),
+            days: self.known_days(filters),
             records,
         }
+    }
+
+    /// For chosen people, days run from their first figure at a site to their last.
+    fn known_days(&self, filters: &[&Filter]) -> BTreeSet<NaiveDate> {
+        let chosen = filters.iter().any(|f| !f.people.is_empty());
+        let mut spans: BTreeMap<&str, (NaiveDate, NaiveDate)> = BTreeMap::new();
+        let mut days = BTreeSet::new();
+        for r in self.records.iter().filter(|r| filters.iter().all(|f| f.has_place(r))) {
+            let (first, last) = spans.entry(&r.site).or_insert((r.day, r.day));
+            (*first, *last) = ((*first).min(r.day), (*last).max(r.day));
+            days.insert(r.day);
+        }
+        for (site, covered) in &self.covered {
+            let span = spans.get(site.as_str());
+            days.extend(covered.iter().filter(|d| {
+                filters.iter().all(|f| f.place_and_day(site, **d))
+                    && (!chosen || span.is_some_and(|(first, last)| (first..=last).contains(d)))
+            }));
+        }
+        days
     }
 
     fn rows<'a>(&'a self, view: &'a View) -> impl Iterator<Item = &'a Record> {

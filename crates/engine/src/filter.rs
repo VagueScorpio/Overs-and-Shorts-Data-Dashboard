@@ -15,6 +15,17 @@ pub enum Kind {
     Clean,
 }
 
+/// Some of the days in every month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// From this day of the month to that one. Both ends count.
+    Days(u32, u32),
+    /// Everything but this many days at each end.
+    Between(u32),
+    /// This many days at the end.
+    Last(u32),
+}
+
 /// Anything left empty lets everything through.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -26,6 +37,7 @@ pub struct Filter {
     pub to: Option<NaiveDate>,
     /// Sunday first. None ticked means any day.
     pub weekdays: [bool; 7],
+    pub part: Option<Part>,
     pub kind: Kind,
     /// Limits on the size of an amount, over or short. Both ends count.
     pub least: Option<Cents>,
@@ -63,19 +75,27 @@ impl Filter {
 
     /// Streaks only make sense when no day between the first and last is hidden.
     pub fn hides_days(&self) -> bool {
-        self.picks_records() || self.weekdays.contains(&true)
+        self.picks_records() || self.weekdays.contains(&true) || self.part.is_some()
     }
 
-    fn place_and_day(&self, site: &str, day: NaiveDate) -> bool {
-        (self.sites.is_empty() || self.sites.contains(site))
-            && self.from.is_none_or(|d| day >= d)
+    pub fn has_day(&self, day: NaiveDate) -> bool {
+        self.from.is_none_or(|d| day >= d)
             && self.to.is_none_or(|d| day <= d)
             && (!self.weekdays.contains(&true) || self.weekdays[day.weekday().num_days_from_sunday() as usize])
+            && self.part.is_none_or(|p| p.has(day))
+    }
+
+    pub(crate) fn place_and_day(&self, site: &str, day: NaiveDate) -> bool {
+        (self.sites.is_empty() || self.sites.contains(site)) && self.has_day(day)
+    }
+
+    /// Looks at the place, person and day, and not the amount.
+    pub(crate) fn has_place(&self, r: &Record) -> bool {
+        self.place_and_day(&r.site, r.day) && (self.people.is_empty() || self.people.contains(&r.person))
     }
 
     pub fn has(&self, r: &Record) -> bool {
-        self.place_and_day(&r.site, r.day)
-            && (self.people.is_empty() || self.people.contains(&r.person))
+        self.has_place(r)
             && match self.kind {
                 Kind::All => true,
                 Kind::Errors => r.amount != Cents::ZERO,

@@ -13,8 +13,8 @@ pub struct Choices {
     pub sites: Vec<String>,
     /// Sorted by name. The site is added where two people share a name.
     pub people: Vec<(i64, String)>,
-    years: BTreeSet<i32>,
-    last: Option<NaiveDate>,
+    pub years: BTreeSet<i32>,
+    pub last: Option<NaiveDate>,
 }
 
 impl Choices {
@@ -226,7 +226,7 @@ impl FilterBar {
 }
 
 /// `3/14/2024` or `2024-03-14`. Two-digit years are refused, not guessed.
-fn read_date(text: &str) -> Option<NaiveDate> {
+pub fn read_date(text: &str) -> Option<NaiveDate> {
     let t = text.trim();
     ["%m/%d/%Y", "%Y-%m-%d"]
         .iter()
@@ -234,7 +234,7 @@ fn read_date(text: &str) -> Option<NaiveDate> {
         .filter(|d| (1900..=2999).contains(&d.year()))
 }
 
-fn text_limit<T>(
+pub fn text_limit<T>(
     ui: &mut Ui,
     name: &str,
     text: &mut String,
@@ -254,7 +254,7 @@ fn text_limit<T>(
     });
 }
 
-fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
+pub fn menu(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui)) {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::new(format!("{text} ▼")).config(config).ui(ui, content);
 }

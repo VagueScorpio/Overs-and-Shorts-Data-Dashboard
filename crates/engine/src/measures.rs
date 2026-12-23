@@ -53,6 +53,10 @@ impl Summary {
     pub fn gross(&self) -> Cents {
         self.overs - self.shorts
     }
+    /// Gross divided by errors.
+    pub fn average_size(&self) -> Option<Cents> {
+        average(self.gross(), self.errors())
+    }
     pub fn average_over(&self) -> Option<Cents> {
         average(self.overs, self.over_days)
     }

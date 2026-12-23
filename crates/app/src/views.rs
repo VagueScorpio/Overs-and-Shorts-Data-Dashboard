@@ -1,9 +1,11 @@
 //! Home, the attendant and site views, and the data table.
 //! The engine works out every number here. A click on one opens its records.
 
+use crate::compare::Compare;
 use crate::filters::{Choices, FilterBar};
 use crate::grid::{Cell, Col, Grid};
-use crate::look::{amount_color, count, percent};
+use crate::lens::{self, Lens};
+use crate::look::{amount_color, count, percent, scrolled};
 use chrono::NaiveDate;
 use eframe::egui::{self, RichText, Sense, Ui};
 use osd_engine::{
@@ -42,14 +44,19 @@ impl Subject {
 enum Tab {
     #[default]
     Summary,
+    Lens(lens::Page),
     Days,
     Months,
     Years,
     Comments,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::Summary, "Summary"),
+    (Tab::Lens(lens::Page::Trends), "Trends"),
+    (Tab::Lens(lens::Page::Calendar), "Calendar"),
+    (Tab::Lens(lens::Page::Patterns), "Patterns"),
+    (Tab::Lens(lens::Page::Distribution), "Distribution"),
     (Tab::Days, "Days"),
     (Tab::Months, "Months"),
     (Tab::Years, "Years"),
@@ -67,6 +74,7 @@ struct Profile {
     person: Option<PersonLine>,
     days: Vec<PeriodLine>,
     months: Vec<PeriodLine>,
+    lens: Lens,
     years: Vec<PeriodLine>,
 }
 
@@ -90,6 +98,10 @@ pub struct Views {
     site: Option<String>,
     profile: Option<Profile>,
     tab: Tab,
+    /// Charts of everything in view.
+    lens: Lens,
+    pub compare: Compare,
+    chosen: lens::Choices,
     drill: Option<Drill>,
     receipts: bool,
     /// The data table's rows: the view, narrowed by `drill`.
@@ -111,6 +123,7 @@ impl Views {
         self.bar.keep_known(&self.choices);
         self.person = self.person.filter(|p| self.choices.person(*p).is_some());
         self.site = self.site.take().filter(|s| self.choices.sites.contains(s));
+        self.compare.new_books(&self.choices);
         self.drill = None;
         self.refresh(books);
     }
@@ -124,6 +137,8 @@ impl Views {
         let everyone = books.view(&[&Filter { people: BTreeSet::new(), ..filter.clone() }]);
         self.people = books.people(&self.view, &everyone);
         self.sites = books.sites(&self.view);
+        self.lens = Lens::new(books, self.view.clone(), Filter::default(), String::new());
+        self.chosen.jump_to_top();
         self.profile = None;
         self.list(books);
     }
@@ -223,6 +238,22 @@ impl Views {
         go
     }
 
+    /// One of the chart pages, for everyone in view.
+    pub fn show_lens(&mut self, ui: &mut Ui, books: &Books, page: lens::Page, title: &str) -> Option<Go> {
+        ui.add_space(8.0);
+        ui.heading(title);
+        if self.nothing(ui, books) {
+            return None;
+        }
+        self.lens.show(ui, page, self.version, &mut self.chosen, books)
+    }
+
+    pub fn show_compare(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
+        ui.add_space(8.0);
+        ui.heading("Compare");
+        self.compare.show(ui, books, &self.bar.filter, &self.choices, self.version)
+    }
+
     pub fn show_people(&mut self, ui: &mut Ui, books: &Books) -> Option<Go> {
         if let Some(id) = self.person {
             return self.show_profile(ui, books, Subject::Person(id));
@@ -312,11 +343,11 @@ impl Views {
 
     fn work_out(&self, books: &Books, subject: Subject) -> Profile {
         let view = books.view(&[&self.bar.filter, &subject.filter()]);
+        let title = match &subject {
+            Subject::Person(id) => self.choices.person(*id).unwrap_or_default().to_owned(),
+            Subject::Site(name) => name.clone(),
+        };
         Profile {
-            title: match &subject {
-                Subject::Person(id) => self.choices.person(*id).unwrap_or_default().to_owned(),
-                Subject::Site(name) => name.clone(),
-            },
             sum: books.summary(&view),
             streaks: books.streaks(&view),
             takings: books.takings(&view),
@@ -327,20 +358,22 @@ impl Views {
             days: books.periods(&view, Period::Day),
             months: books.periods(&view, Period::Month),
             years: books.periods(&view, Period::Year),
+            lens: Lens::new(books, view.clone(), subject.filter(), title.clone()),
+            title,
             subject,
             view,
         }
     }
 
     fn show_profile(&mut self, ui: &mut Ui, books: &Books, subject: Subject) -> Option<Go> {
-        let profile = match self.profile.take() {
+        let mut profile = match self.profile.take() {
             Some(p) if p.subject == subject => p,
             _ => {
                 self.version += 1;
                 self.work_out(books, subject)
             }
         };
-        let go = self.show_worked_out(ui, books, &profile);
+        let go = self.show_worked_out(ui, books, &mut profile);
         // Cleared above if the user went back to the list.
         if self.person.is_some() || self.site.is_some() {
             self.profile = Some(profile);
@@ -348,7 +381,7 @@ impl Views {
         go
     }
 
-    fn show_worked_out(&mut self, ui: &mut Ui, books: &Books, p: &Profile) -> Option<Go> {
+    fn show_worked_out(&mut self, ui: &mut Ui, books: &Books, p: &mut Profile) -> Option<Go> {
         let is_site = matches!(p.subject, Subject::Site(_));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -364,7 +397,7 @@ impl Views {
             self.whole_site_note(ui);
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (tab, name) in TABS {
                 let name = match tab {
                     Tab::Comments => format!("{name} ({})", count(p.view.remarks.len() as u64)),
@@ -374,6 +407,7 @@ impl Views {
                     self.tab = tab;
                     self.version += 1;
                     self.periods_grid.jump_to_top();
+                    self.chosen.jump_to_top();
                 }
             }
         });
@@ -388,9 +422,10 @@ impl Views {
             Tab::Summary => {
                 let one_sided = matches!(self.bar.filter.kind, Kind::Overs | Kind::Shorts);
                 let mut go = None;
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| show_summary(ui, p, one_sided, &mut go));
+                scrolled(ui, |ui| show_summary(ui, p, one_sided, &mut go));
                 go
             }
+            Tab::Lens(page) => p.lens.show(ui, page, self.version, &mut self.chosen, books),
             Tab::Days => self.show_periods(ui, p, &p.days, "%a %b %-d, %Y", "Day"),
             Tab::Months => self.show_periods(ui, p, &p.months, "%B %Y", "Month"),
             Tab::Years => self.show_periods(ui, p, &p.years, "%Y", "Year"),
@@ -559,12 +594,12 @@ impl Views {
     }
 }
 
-const ERRORS: &str = "One error is one attendant on one day with an amount that is not zero.";
-const NET: &str = "Overs plus shorts. They cancel each other out, so read this beside gross.";
-const GROSS: &str = "All amounts added up as if every one were positive.";
+pub const ERRORS: &str = "One error is one attendant on one day with an amount that is not zero.";
+pub const NET: &str = "Overs plus shorts. They cancel each other out, so read this beside gross.";
+pub const GROSS: &str = "All amounts added up as if every one were positive.";
 const SHARE_ERRORS: &str = "Their errors as a share of all errors at the same sites, for the same filters.";
 const SHARE_DOLLARS: &str = "Their gross as a share of the gross at the same sites, for the same filters.";
-const ERROR_SHARE: &str =
+pub const ERROR_SHARE: &str =
     "Gross error dollars as a share of cash plus card receipts. Only days that have receipts count.";
 
 const RECORD_COLS: [Col; 6] = [
@@ -694,7 +729,13 @@ fn totals(s: &Summary) -> Vec<Card> {
 }
 
 /// Under five errors a rate or ratio says little, so it is not shown.
-const ENOUGH: u64 = 5;
+pub const ENOUGH: u64 = 5;
+
+pub fn enough(s: &Summary) -> bool {
+    s.errors() >= ENOUGH
+}
+
+pub const SHORT_DAY: &str = "%b %-d, %Y";
 
 fn show_summary(ui: &mut Ui, p: &Profile, one_sided: bool, go: &mut Option<Go>) {
     let s = &p.sum;

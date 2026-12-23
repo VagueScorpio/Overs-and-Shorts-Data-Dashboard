@@ -1,7 +1,8 @@
 use crate::folder;
 use crate::importing::{Ask, ReadFiles, remove_sample};
 use crate::job::Job;
-use crate::look::set_look;
+use crate::lens;
+use crate::look::{scrolled, set_look};
 use crate::pages::{ImportsPage, PeoplePage};
 use crate::views::{Go, Views};
 use crate::wizard::{Checked, Wizard};
@@ -23,6 +24,8 @@ pub(crate) enum Page {
     Home,
     Attendants,
     Sites,
+    Lens(lens::Page),
+    Compare,
     Table,
     Imports,
     People,
@@ -195,6 +198,11 @@ impl Dashboard {
                 (Page::Home, "Home"),
                 (Page::Attendants, "Attendants"),
                 (Page::Sites, "Sites"),
+                (Page::Lens(lens::Page::Trends), "Trends"),
+                (Page::Lens(lens::Page::Calendar), "Calendar"),
+                (Page::Lens(lens::Page::Patterns), "Patterns"),
+                (Page::Lens(lens::Page::Distribution), "Distribution"),
+                (Page::Compare, "Compare"),
                 (Page::Table, "Data table"),
                 (Page::Imports, "Imports"),
                 (Page::People, "Names"),
@@ -224,7 +232,7 @@ impl Dashboard {
             });
         });
         self.show_messages(ui);
-        let is_view = matches!(self.page, Page::Home | Page::Attendants | Page::Sites | Page::Table);
+        let is_view = !matches!(self.page, Page::Imports | Page::People);
         if is_view
             && let Stage::Ready(s) = &self.stage
             && !s.books.records.is_empty()
@@ -248,17 +256,21 @@ impl Dashboard {
                 }
                 _ if s.books.records.is_empty() => self.show_empty(ui),
                 Page::Home => {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    scrolled(ui, |ui| {
                         go = self.views.show_home(ui, &s.books);
                         remove = show_storage(ui, s, busy);
                     });
                 }
                 Page::Attendants => go = self.views.show_people(ui, &s.books),
                 Page::Sites => go = self.views.show_sites(ui, &s.books),
+                Page::Lens(page) => go = self.views.show_lens(ui, &s.books, page, page.name()),
+                Page::Compare => go = self.views.show_compare(ui, &s.books),
                 Page::Table => {
                     let back = self.came_from.map(|p| match p {
                         Page::Attendants => "the attendant",
                         Page::Sites => "the site",
+                        Page::Lens(page) => page.name(),
+                        Page::Compare => "Compare",
                         _ => "Home",
                     });
                     let (to, hidden) = self.views.show_table(ui, &s.books, back);

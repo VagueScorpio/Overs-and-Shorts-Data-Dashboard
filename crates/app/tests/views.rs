@@ -347,3 +347,276 @@ fn full_size_data_filters_in_under_a_second() {
     assert!(sees(&w, &totals(&b, &[&Filter::kind(Kind::Shorts)])));
     assert!(took < Duration::from_secs(1), "{took:?}");
 }
+
+/// Focuses a chart, presses these keys, and returns what it then says.
+fn read_chart(w: &mut Window, name: &str, keys: &[Key]) -> String {
+    let start = format!("{name}: ");
+    w.get_by_label_contains(&start).focus();
+    w.run();
+    for key in keys {
+        w.key_press(*key);
+        w.run();
+    }
+    w.get_by_label_contains(&start).accesskit_node().label().unwrap()
+}
+
+fn click_at(w: &mut Window, at: eframe::egui::Pos2) {
+    // Real mice move, press and let go in separate frames.
+    w.hover_at(at);
+    w.run();
+    for pressed in [true, false] {
+        w.event(eframe::egui::Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        w.run();
+    }
+}
+
+/// How the charts describe some records.
+fn described(s: &Summary) -> String {
+    let n = s.errors();
+    format!("{n} {}, net {}, gross {}", if n == 1 { "error" } else { "errors" }, s.net(), s.gross())
+}
+
+fn errors_in(b: &Books, f: Filter) -> String {
+    totals(b, &[&Filter { kind: Kind::Errors, ..f }])
+}
+
+#[test]
+fn trends_open_their_records() {
+    let (_dir, mut w, b) = open();
+    open_page(&mut w, "Trends");
+    let months = b.trend(&b.view(&[]), Period::Month);
+    let name = "Overs and shorts by month";
+    let last = months.last().unwrap();
+    let said = read_chart(&mut w, name, &[Key::ArrowLeft]);
+    assert!(said.contains(&described(&last.sum)), "{said}");
+    let said = read_chart(&mut w, name, &[Key::ArrowLeft]);
+    let before = &months[months.len() - 2];
+    assert!(said.contains(&before.from.format("%B %Y").to_string()), "{said}");
+    shot(&mut w, "40-trends-month.png");
+    w.key_press(Key::Enter);
+    w.run();
+    assert!(sees(&w, &errors_in(&b, Filter::days(before.from, before.to))));
+    press(&mut w, "◄ Back to Trends");
+
+    // The mouse opens the same thing. Months share the width evenly.
+    let rect = w.get_by_label_contains("by month: ").rect();
+    let x = rect.min.x + rect.width() * (2.5 / months.len() as f32);
+    click_at(&mut w, eframe::egui::pos2(x, rect.center().y));
+    assert!(sees(&w, &errors_in(&b, Filter::days(months[2].from, months[2].to))));
+    press(&mut w, "◄ Back to Trends");
+
+    for (step, picture) in
+        [("Day", "41-trends-day.png"), ("Week", "42-trends-week.png"), ("Year", "43-trends-year.png")]
+    {
+        press(&mut w, step);
+        shot(&mut w, picture);
+    }
+    // The table under the chart has a heading of the same name.
+    w.get_all_by_label("Day").next().unwrap().click();
+    w.run();
+    w.get_all_by_label("Gross").next().unwrap().click();
+    w.run();
+    shot(&mut w, "44-trends-day-gross.png");
+    let days = b.trend(&b.view(&[]), Period::Day);
+    let average = osd_engine::rolling(&days, |s| s.gross().0);
+    let end = average.iter().rposition(Option::is_some).unwrap();
+    let keys = vec![Key::ArrowLeft; days.len() - end];
+    let said = read_chart(&mut w, "Gross by day", &keys);
+    let want = osd_engine::Cents(average[end].unwrap().round() as i64);
+    assert!(said.contains(&format!("7-day average gross: {want}")), "{said}");
+}
+
+#[test]
+fn the_calendar_opens_a_day() {
+    let (_dir, mut w, b) = open();
+    open_page(&mut w, "Calendar");
+    let year = b.trend(&b.view(&[]), Period::Year)[0].from;
+    let name = format!("Calendar {}", year.format("%Y"));
+    // The first arrow key goes to the last day of the year.
+    let said = read_chart(&mut w, &name, &[Key::ArrowUp, Key::ArrowLeft, Key::ArrowUp]);
+    assert!(said.contains("December 23"), "{said}");
+    let day = chrono::NaiveDate::from_ymd_opt(chrono::Datelike::year(&year), 12, 23);
+    let f = Filter::days(day.unwrap(), day.unwrap());
+    assert!(said.contains(&described(&b.summary(&b.view(&[&f])))), "{said}");
+    shot(&mut w, "45-calendar.png");
+    w.key_press(Key::Enter);
+    w.run();
+    assert!(sees(&w, &errors_in(&b, f)));
+    press(&mut w, "◄ Back to Calendar");
+    press(&mut w, "Gross");
+    shot(&mut w, "46-calendar-gross.png");
+}
+
+#[test]
+fn patterns_and_distribution() {
+    let (_dir, mut w, b) = open();
+    let v = b.view(&[]);
+    open_page(&mut w, "Patterns");
+    shot(&mut w, "47-patterns.png");
+    let slices = b.split(&v, osd_engine::Split::Weekdays);
+    press(&mut w, "Tuesday");
+    assert!(sees(&w, &errors_in(&b, slices[2].filter.clone())));
+    press(&mut w, "◄ Back to Patterns");
+    let said = read_chart(&mut w, "Part of the month", &[Key::ArrowLeft]);
+    let end = &b.split(&v, osd_engine::Split::Thirds)[2];
+    assert!(said.contains("Day 21 to the end") && said.contains(&described(&end.sum)), "{said}");
+    w.get_by_label("5").scroll_to_me();
+    w.run();
+    press(&mut w, "5");
+    shot(&mut w, "48-patterns-ends.png");
+    // The Tab key brings things below the window into view.
+    assert!(w.get_by_label("Last 5 days").rect().max.y > 760.0);
+    w.get_by_label("Last 5 days").focus();
+    w.run();
+    assert!(w.get_by_label("Last 5 days").rect().max.y < 760.0);
+    press(&mut w, "Last 5 days");
+    assert!(sees(&w, &errors_in(&b, b.split(&v, osd_engine::Split::Edges(5))[2].filter.clone())));
+
+    open_page(&mut w, "Distribution");
+    shot(&mut w, "49-distribution.png");
+    let bars = osd_engine::bins(b.records.iter().map(|r| r.amount));
+    let said = read_chart(&mut w, "Errors by size", &[Key::ArrowLeft]);
+    let last = bars.last().unwrap();
+    assert!(said.contains(&format!("{} or more", last.least)), "{said}");
+    w.key_press(Key::Enter);
+    w.run();
+    assert!(sees(&w, &format!("{} record", last.count)));
+    press(&mut w, "◄ Back to Distribution");
+    press(&mut w, "attendant");
+    w.get_by_label_contains("Spread of errors: ").scroll_to_me();
+    w.run();
+    shot(&mut w, "50-boxes.png");
+    let said = read_chart(&mut w, "Spread of errors", &[Key::ArrowDown]);
+    assert!(said.contains("Half fall between"), "{said}");
+}
+
+#[test]
+fn compare_attendants_sites_and_periods() {
+    let (_dir, mut w, b) = open();
+    open_page(&mut w, "Compare");
+    assert!(sees(&w, "Choose two or more to compare."));
+    menu(&mut w, "Choose attendants");
+    let people = b.people(&b.view(&[]), &b.view(&[]));
+    for p in &people[..2] {
+        press(&mut w, &p.name);
+    }
+    close_menu(&mut w);
+    let (by, _) = osd_engine::change(people[0].sum.shorts.0, people[1].sum.shorts.0);
+    assert!(sees(&w, &osd_engine::Cents(by).to_string()));
+    shot(&mut w, "51-compare-attendants.png");
+    press(&mut w, &format!("Show records: {}, Total shorts", people[1].name));
+    let f = Filter { kind: Kind::Shorts, ..Filter::person(people[1].person) };
+    assert!(sees(&w, &totals(&b, &[&f])));
+    press(&mut w, "◄ Back to Compare");
+    assert!(sees(&w, "Total shorts"), "the picks are kept");
+
+    press(&mut w, "By site");
+    menu(&mut w, "Choose sites");
+    press(&mut w, "Bluff Demo");
+    press(&mut w, "Alder Demo");
+    close_menu(&mut w);
+    assert!(sees(&w, "% of receipts"));
+    shot(&mut w, "52-compare-sites.png");
+    let columns = |w: &Window| {
+        w.get_by_label("Show records: Bluff Demo, Errors").rect().min.x
+            < w.get_by_label("Show records: Alder Demo, Errors").rect().min.x
+    };
+    assert!(columns(&w), "in the order picked");
+    menu(&mut w, "Baseline");
+    w.get_by_role_and_label(Role::RadioButton, "Alder Demo").click();
+    w.run();
+    close_menu(&mut w);
+    assert!(!columns(&w));
+
+    press(&mut w, "By period");
+    menu(&mut w, "Quick picks");
+    press(&mut w, "Newest year and the year before");
+    // The small sample holds a single year.
+    assert!(sees(&w, "No comparison data available for "));
+    shot(&mut w, "53-compare-no-data.png");
+    menu(&mut w, "Quick picks");
+    press(&mut w, "Newest month and the month before");
+    assert!(!sees(&w, "No comparison data available"));
+    shot(&mut w, "54-compare-months.png");
+}
+
+#[test]
+fn charts_follow_the_filter_and_say_when_data_is_thin() {
+    let (_dir, mut w, b) = open();
+    let (first, _) = b.people(&b.view(&[]), &b.view(&[])).first().map(|p| (p.person, p.name.clone())).unwrap();
+    let day = b.records.iter().find(|r| r.person == first).unwrap().day;
+    menu(&mut w, "Any date");
+    type_into(&mut w, "From", &day.format("%-m/%-d/%Y").to_string());
+    type_into(&mut w, "To", &day.format("%-m/%-d/%Y").to_string());
+    close_menu(&mut w);
+    menu(&mut w, "All sites");
+    press(&mut w, "Alder Demo");
+    close_menu(&mut w);
+    for page in ["Patterns", "Distribution"] {
+        open_page(&mut w, page);
+        assert!(sees(&w, "Not enough data"), "{page}");
+    }
+    open_page(&mut w, "Trends");
+    press(&mut w, "Day");
+    assert!(sees(&w, "Not enough data."));
+    press(&mut w, "Clear filters");
+    assert!(!sees(&w, "Not enough data."));
+}
+
+/// Every chart page, on its own and inside an attendant, in windows that are
+/// small, scaled and dark.
+#[test]
+fn charts_fit_small_and_scaled_windows() {
+    for (size, scale, theme, name) in
+        [([1200.0, 760.0], 1.5, Theme::Dark, "dark-150"), ([800.0, 600.0], 1.0, Theme::Light, "small")]
+    {
+        let (_dir, mut w, _) = open_plan(Plan::SMALL, size, scale, theme);
+        for page in ["Trends", "Calendar", "Patterns", "Distribution"] {
+            open_page(&mut w, page);
+            shot(&mut w, &format!("60-{name}-{}.png", page.to_lowercase()));
+        }
+        open_page(&mut w, "Compare");
+        press(&mut w, "By site");
+        menu(&mut w, "Choose sites");
+        press(&mut w, "Alder Demo");
+        press(&mut w, "Bluff Demo");
+        close_menu(&mut w);
+        shot(&mut w, &format!("60-{name}-compare.png"));
+        open_page(&mut w, "Attendants");
+        w.get_all_by_role(Role::Link).next().unwrap().click();
+        w.run();
+        for tab in ["Trends", "Calendar", "Patterns", "Distribution"] {
+            // The sidebar comes first, then the tab.
+            w.get_all_by_label(tab).last().unwrap().click();
+            w.run();
+            assert!(sees(&w, "◄ All attendants"));
+            shot(&mut w, &format!("61-{name}-attendant-{}.png", tab.to_lowercase()));
+        }
+    }
+}
+
+#[test]
+fn full_size_charts_draw_in_under_a_second() {
+    let (_dir, mut w, _) = open_plan(Plan::FULL, [1200.0, 760.0], 1.0, Theme::Light);
+    let time = |w: &mut Window, what: &str, act: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        act(w);
+        let took = start.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took < Duration::from_secs(1), "{what} took {took:?}");
+    };
+    for page in ["Trends", "Calendar", "Patterns", "Distribution"] {
+        time(&mut w, page, &|w| open_page(w, page));
+        shot(&mut w, &format!("70-full-{}.png", page.to_lowercase()));
+    }
+    open_page(&mut w, "Trends");
+    time(&mut w, "Day", &|w| press(w, "Day"));
+    shot(&mut w, "71-full-trends-day.png");
+    menu(&mut w, "All records");
+    time(&mut w, "Shorts only", &|w| press(w, "Shorts only"));
+}
