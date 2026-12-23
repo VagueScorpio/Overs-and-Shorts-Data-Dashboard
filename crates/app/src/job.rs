@@ -19,6 +19,7 @@ pub struct Job<T> {
     worker: Option<JoinHandle<Result<T, String>>>,
 }
 
+#[derive(Clone)]
 pub struct Progress {
     shared: Arc<Shared>,
     ctx: egui::Context,

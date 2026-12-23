@@ -14,7 +14,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, Ui, pos2, ve
 use osd_engine::{About, cell_name};
 use osd_import::{Book, Found, find_text, has_pages};
 use osd_scan::{Area, Grid, Language, Pages, Picture, Recipe, Word, lines, read, tidy_and_read};
-use osd_storage::{DocumentRow, FILE_NAME, PageRow, PageState, Store};
+use osd_storage::{DocumentRow, PageRow, PageState, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -802,10 +802,10 @@ impl Dashboard {
     fn open_page(&mut self, document: i64, page: Option<u32>, spot: Option<Spot>, ctx: &egui::Context) {
         let Stage::Ready(s) = &self.stage else { return };
         let Some(name) = self.views.docs.iter().find(|d| d.id == document).map(|d| d.name.clone()) else { return };
-        let (db, pretend) = (s.dir.join(FILE_NAME), self.languages.clone());
+        let (db, pretend) = (s.db.clone(), self.languages.clone());
         self.problem = None;
         self.job = Some(Job::start("Opening the page", false, ctx, move |_| {
-            let mut store = Store::open(&db, None).map_err(text)?;
+            let mut store = db.open().map_err(text)?;
             let bytes = store.document_bytes(document).map_err(text)?;
             list_pages(&mut store, document, &name, &bytes)?;
             let pages = Pages::open(&name, &bytes)?;
@@ -851,10 +851,10 @@ impl Dashboard {
         }
         let names = documents.iter().filter_map(|id| self.views.docs.iter().find(|d| d.id == *id));
         let list: Vec<(i64, String)> = names.map(|d| (d.id, d.name.clone())).collect();
-        let (db, pretend) = (s.dir.join(FILE_NAME), self.languages.clone());
+        let (db, pretend) = (s.db.clone(), self.languages.clone());
         self.problem = None;
         self.job = Some(Job::start("Reading the pages", true, ctx, move |p| {
-            let mut store = Store::open(&db, None).map_err(text)?;
+            let mut store = db.open().map_err(text)?;
             let languages = pretend.unwrap_or_else(osd_scan::languages);
             let chosen = store.setting(LANGUAGE).map_err(text)?;
             let language = chosen.filter(|c| languages.iter().any(|l| l.tag == *c));

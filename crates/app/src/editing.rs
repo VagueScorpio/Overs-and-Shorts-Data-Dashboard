@@ -9,7 +9,7 @@ use crate::scans::pages_without_text;
 use eframe::egui;
 use osd_engine::About;
 use osd_import::{Book, ReadError, find_text};
-use osd_storage::{FILE_NAME, Source, StorageError, Store};
+use osd_storage::{Source, StorageError, Store};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -60,14 +60,14 @@ impl Dashboard {
         }
         paths.sort();
         paths.dedup();
-        let db = s.dir.join(FILE_NAME);
+        let db = s.db.clone();
         if self.page == Page::Counts {
             // Tables are read from the Documents page.
             self.page = Page::Documents;
         }
         self.problem = None;
         self.job = Some(Job::start("Attaching the files", true, ctx, move |p| {
-            let mut store = Store::open(&db, None).map_err(text)?;
+            let mut store = db.open().map_err(text)?;
             let (mut said, mut new, mut unread) = (Vec::new(), 0, 0);
             let total = paths.len() as f32;
             for (i, path) in paths.iter().enumerate() {
@@ -129,10 +129,10 @@ impl Dashboard {
             self.problem = Some(WAIT.to_owned());
             return;
         }
-        let db = s.dir.join(FILE_NAME);
+        let db = s.db.clone();
         self.problem = None;
         self.job = Some(Job::start(label, false, ctx, move |_| {
-            Store::open(&db, None).and_then(|mut store| work(&mut store)).map_err(text)?;
+            db.open().and_then(|mut store| work(&mut store)).map_err(text)?;
             Ok(Done::Changed)
         }));
     }
@@ -156,7 +156,7 @@ impl Dashboard {
         let bytes = s.store.document_bytes(id).map_err(text);
         let done = bytes.and_then(|b| std::fs::write(path, b).map_err(text));
         self.problem = Some(match done {
-            Ok(()) => format!("Saved a copy to {}.", path.display()),
+            Ok(()) => format!("Saved a copy to {}.{}", path.display(), self.plain_copy_note()),
             Err(e) => format!("The copy was not saved. ({e})"),
         });
     }
@@ -167,10 +167,10 @@ impl Dashboard {
         if self.job.is_some() {
             return;
         }
-        let db = s.dir.join(FILE_NAME);
+        let db = s.db.clone();
         self.problem = None;
         self.job = Some(Job::start("Opening the table", true, ctx, move |p| {
-            let store = Store::open(&db, None).map_err(text)?;
+            let store = db.open().map_err(text)?;
             let bytes = store.document_bytes(id).map_err(text)?;
             let book = match Book::read(&name, bytes, || p.report(0.5)) {
                 Err(ReadError::Cancelled) => return Ok(Done::Cancelled("Cancelled. Nothing was changed.")),
@@ -187,7 +187,7 @@ impl Dashboard {
         if self.job.is_some() {
             return;
         }
-        let db = s.dir.join(FILE_NAME);
+        let db = s.db.clone();
         let Some(l) = &mut self.views.documents.loader else { return };
         self.problem = None;
         match action {
@@ -196,7 +196,7 @@ impl Dashboard {
                 l.checked = None;
                 let read = Arc::new(l.read(&s.books.extras.customs));
                 self.job = Some(Job::start("Checking the table", false, ctx, move |_| {
-                    let store = Store::open(&db, None).map_err(text)?;
+                    let store = db.open().map_err(text)?;
                     let plan = store.plan_load(&read.rows).map_err(text)?;
                     Ok(Done::Planned(Checked { read, plan }))
                 }));
@@ -207,7 +207,7 @@ impl Dashboard {
                 let regions = l.regions.clone();
                 let known = serde_json::to_string(&l.known()).unwrap_or_default();
                 self.job = Some(Job::start("Saving the figures", true, ctx, move |p| {
-                    let mut store = Store::open(&db, None).map_err(text)?;
+                    let mut store = db.open().map_err(text)?;
                     match store.load(id, &read.rows, add, &regions, |f| p.report(f)) {
                         Err(StorageError::Cancelled) => {
                             return Ok(Done::Cancelled("Cancelled. No figures were saved."));

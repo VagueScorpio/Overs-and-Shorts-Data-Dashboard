@@ -3,6 +3,7 @@ use crate::folder;
 use crate::importing::{Ask, ReadFiles, remove_sample};
 use crate::job::Job;
 use crate::lens;
+use crate::locks::{Fresh, LOCK_AFTER, LockScreen, SettingsPage};
 use crate::look::{scrolled, set_look};
 use crate::pages::{ImportsPage, PeoplePage};
 use crate::saved::Action;
@@ -12,12 +13,16 @@ use crate::wizard::{Checked, Wizard};
 use eframe::egui::{self, RichText, Theme, Ui};
 use osd_engine::Books;
 use osd_engine::synthetic::{Plan, SyntheticError, generate};
-use osd_storage::{BatchKind, Changes, DocumentRow, FILE_NAME, Import, ImportRow, PersonRow, StorageError, Store};
+use osd_storage::{
+    BatchKind, Changes, DataKey, Db, DocumentRow, FILE_NAME, Import, ImportRow, PersonRow, State, StorageError, Store,
+    look, settle,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const NOT_LOADED: &str = "Cancelled. Nothing was loaded.";
 // Names of settings kept in the database.
@@ -42,6 +47,7 @@ pub enum Page {
     Fields,
     Imports,
     People,
+    Settings,
 }
 
 /// What a finished job hands back.
@@ -60,6 +66,13 @@ pub(crate) enum Done {
     /// Figures from a table are saved.
     Loaded,
     Page(Box<Opened>),
+    /// New keys, to show the recovery key.
+    Fresh(Box<Fresh>),
+    KeysChanged(&'static str),
+    /// The password was right, so encryption can be turned off.
+    TurnOff(DataKey),
+    /// The database was opened again, and this says why.
+    Opened(Box<Session>, String),
 }
 
 pub(crate) enum Stage {
@@ -68,11 +81,15 @@ pub(crate) enum Stage {
         title: &'static str,
         text: String,
     },
+    Locked(Box<LockScreen>),
+    /// The database is being encrypted or decrypted, so nothing has it open.
+    Working,
     Ready(Box<Session>),
 }
 
 pub(crate) struct Session {
     pub(crate) dir: PathBuf,
+    pub(crate) db: Db,
     pub(crate) store: Store,
     pub(crate) books: Books,
     pub(crate) has_sample: bool,
@@ -82,15 +99,16 @@ pub(crate) struct Session {
     pub(crate) saved: Vec<(String, String)>,
     pub(crate) documents: Arc<Vec<DocumentRow>>,
     in_onedrive: bool,
-    /// Held open so a second copy of the app cannot use the same folder.
-    _claim: File,
 }
 
 impl Session {
-    fn open(dir: &Path, claim: File) -> Result<Session, StorageError> {
+    pub(crate) fn open(dir: &Path, db: Db) -> Result<Session, StorageError> {
+        let store = db.open()?;
+        settle(dir, &db, &store)?;
         let mut s = Session {
             dir: dir.to_owned(),
-            store: Store::open(&dir.join(FILE_NAME), None)?,
+            db,
+            store,
             books: Books::default(),
             has_sample: false,
             imports: Vec::new(),
@@ -98,7 +116,6 @@ impl Session {
             saved: Vec::new(),
             documents: Arc::default(),
             in_onedrive: folder::is_in_onedrive(dir),
-            _claim: claim,
         };
         s.reload()?;
         Ok(s)
@@ -140,6 +157,16 @@ pub struct Dashboard {
     sample_plan: Plan,
     /// Stands in for the languages Windows can read. Only tests set it.
     pub(crate) languages: Option<Vec<osd_scan::Language>>,
+    /// Held open so a second copy of the app cannot use the same folder.
+    claim: Option<File>,
+    folder: Option<PathBuf>,
+    pub(crate) settings: SettingsPage,
+    pub(crate) lock_minutes: u64,
+    /// When the window was last used.
+    pub(crate) active: Instant,
+    pub(crate) lock_asked: bool,
+    /// A shorter wait before locking. Only tests set it.
+    pub(crate) lock_test: Option<Duration>,
 }
 
 impl Dashboard {
@@ -159,6 +186,13 @@ impl Dashboard {
             unsaved: BTreeMap::new(),
             sample_plan: Plan::FULL,
             languages: None,
+            claim: None,
+            folder: None,
+            settings: SettingsPage::default(),
+            lock_minutes: 0,
+            active: Instant::now(),
+            lock_asked: false,
+            lock_test: None,
         };
         d.use_folder(dir, ctx);
         d
@@ -167,6 +201,12 @@ impl Dashboard {
     /// Less sample data, for tests.
     pub fn with_sample_plan(mut self, plan: Plan) -> Dashboard {
         self.sample_plan = plan;
+        self
+    }
+
+    /// A short wait before locking, for tests.
+    pub fn with_lock_after(mut self, wait: Duration) -> Dashboard {
+        self.lock_test = Some(wait);
         self
     }
 
@@ -180,7 +220,18 @@ impl Dashboard {
     }
 
     pub(crate) fn use_folder(&mut self, dir: PathBuf, ctx: &egui::Context) {
-        self.stage = open_folder(&dir);
+        // Let go of the last folder first, so the same one can be chosen again.
+        self.stage = Stage::Working;
+        self.forget(ctx);
+        self.claim = None;
+        self.folder = Some(dir.clone());
+        (self.stage, self.claim) = open_folder(&dir);
+        self.begin(ctx);
+    }
+
+    /// Shows what is in the database that was just opened.
+    fn begin(&mut self, ctx: &egui::Context) {
+        let mut wait = None;
         if let Stage::Ready(s) = &self.stage {
             match s.store.setting(THEME) {
                 Ok(Some(t)) if t == "dark" => ctx.set_theme(Theme::Dark),
@@ -190,20 +241,32 @@ impl Dashboard {
             if let Ok(Some(hidden)) = s.store.setting(COLUMNS) {
                 self.views.load_columns(&hidden);
             }
+            wait = s.store.setting(LOCK_AFTER).ok().flatten();
             // Rules that cannot be read fall back to the standard ones.
             let rules = s.store.setting(RULES).ok().flatten();
             self.views.flags.rules = rules.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
             self.views.docs = Arc::clone(&s.documents);
             self.views.new_books(&s.books, &s.saved);
         }
+        self.read_wait(wait);
+    }
+
+    pub(crate) fn clear_pages(&mut self) {
+        self.imports = ImportsPage::default();
+        self.people = PeoplePage::default();
+        self.came_from = None;
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        self.finish_job();
+        self.tick(ui.ctx());
+        self.note_use(ui.ctx());
+        self.finish_job(ui.ctx());
         self.save_settings();
         self.take_dropped(ui.ctx());
         match &self.stage {
             Stage::Ready(_) => self.show_ready(ui),
+            Stage::Locked(_) => self.show_locked(ui),
+            Stage::Working => self.show_working(ui),
             Stage::Blocked { title, text } => {
                 let (title, text) = (*title, text.clone());
                 self.show_blocked(ui, title, &text);
@@ -243,7 +306,8 @@ impl Dashboard {
             ui.ctx().request_repaint();
         }
         self.show_messages(ui);
-        let is_view = !matches!(self.page, Page::Imports | Page::People | Page::Documents | Page::Fields);
+        let is_view =
+            !matches!(self.page, Page::Imports | Page::People | Page::Documents | Page::Fields | Page::Settings);
         if is_view
             && let Stage::Ready(s) = &self.stage
             && !s.books.records.is_empty()
@@ -255,6 +319,9 @@ impl Dashboard {
         let (mut go, mut remove) = (None, false);
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.page == Page::Settings {
+                return self.show_settings(ui);
+            }
             let Stage::Ready(s) = &self.stage else { return };
             match self.page {
                 Page::Imports => {
@@ -273,6 +340,7 @@ impl Dashboard {
                         self.run_people(&action);
                     }
                 }
+                Page::Settings => {}
                 _ if s.books.records.is_empty() => self.show_empty(ui),
                 Page::Notes => go = self.views.show_notes(ui, &s.books),
                 Page::Counts => go = self.views.show_counts(ui, &s.books),
@@ -334,6 +402,10 @@ impl Dashboard {
                 let name = if next == Theme::Dark { "dark" } else { "light" };
                 self.unsaved.insert(THEME, name.to_owned());
             }
+            if matches!(&self.stage, Stage::Ready(s) if s.db.is_encrypted()) && ui.button("Lock now").clicked() {
+                self.lock_asked = true;
+                ui.ctx().request_repaint();
+            }
             ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")));
             ui.add_space(4.0);
         });
@@ -364,6 +436,7 @@ impl Dashboard {
                 (Page::Fields, "Own fields"),
                 (Page::Imports, "Imports"),
                 (Page::People, "Names"),
+                (Page::Settings, "Settings"),
             ] {
                 if ui.selectable_label(self.page == page, name).clicked() {
                     if self.page != page {
@@ -446,6 +519,13 @@ impl Dashboard {
     }
 
     fn show_messages(&mut self, ui: &mut Ui) {
+        if let Some(notice) = self.lock_notice() {
+            egui::Panel::top("lock notice").show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.strong(notice);
+                ui.add_space(6.0);
+            });
+        }
         if let Some(job) = &self.job {
             egui::Panel::bottom("job").resizable(false).exact_size(44.0).show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -494,19 +574,27 @@ impl Dashboard {
             if ui.add_enabled(free, egui::Button::new("Load sample data")).clicked() {
                 self.load_sample(ui.ctx());
             }
+            if matches!(&self.stage, Stage::Ready(s) if !s.db.is_encrypted()) {
+                ui.add_space(24.0);
+                ui.label("If other people can use this PC, you can lock your data with a password. You can also do this later, in Settings.");
+                ui.add_space(4.0);
+                if ui.add_enabled(free, egui::Button::new("Protect it with a password…")).clicked() {
+                    self.offer_encryption();
+                }
+            }
         });
     }
 
     fn load_sample(&mut self, ctx: &egui::Context) {
         let Stage::Ready(s) = &self.stage else { return };
-        let (path, plan) = (s.dir.join(FILE_NAME), self.sample_plan);
+        let (path, plan) = (s.db.clone(), self.sample_plan);
         self.problem = None;
         self.job = Some(Job::start("Making sample data", true, ctx, move |p| {
             let data = match generate(plan, |f| p.report(f * 0.5)) {
                 Err(SyntheticError::Cancelled) => return Ok(Done::Cancelled(NOT_LOADED)),
                 other => other.map_err(|e| e.to_string())?,
             };
-            let mut store = Store::open(&path, None).map_err(|e| e.to_string())?;
+            let mut store = path.open().map_err(|e| e.to_string())?;
             match store.add(Import::new(BatchKind::Sample, &data), |f| p.report(0.5 + f * 0.5)) {
                 Ok(_) => Ok(Done::Changed),
                 Err(StorageError::Cancelled) => Ok(Done::Cancelled(NOT_LOADED)),
@@ -517,20 +605,41 @@ impl Dashboard {
 
     fn remove_sample(&mut self, ctx: &egui::Context) {
         let Stage::Ready(s) = &self.stage else { return };
-        let path = s.dir.join(FILE_NAME);
+        let path = s.db.clone();
         self.problem = None;
         self.job = Some(Job::start("Removing sample data", false, ctx, move |_| {
-            Store::open(&path, None).and_then(|mut store| remove_sample(&mut store)).map_err(|e| e.to_string())?;
+            path.open().and_then(|mut store| remove_sample(&mut store)).map_err(|e| e.to_string())?;
             Ok(Done::Changed)
         }));
     }
 
-    fn finish_job(&mut self) {
+    fn finish_job(&mut self, ctx: &egui::Context) {
         let Some(outcome) = self.job.as_mut().and_then(Job::finished) else { return };
         self.job = None;
         self.problem = None;
         match outcome {
+            Err(e) if matches!(self.stage, Stage::Working) => {
+                // Start over from what is in the folder.
+                if let Some(dir) = self.folder.clone() {
+                    self.use_folder(dir, ctx);
+                }
+                self.problem = Some(e);
+                return;
+            }
             Err(e) => self.problem = Some(e),
+            Ok(Done::Opened(session, said)) => {
+                self.stage = Stage::Ready(session);
+                self.begin(ctx);
+                self.problem = Some(said).filter(|t| !t.is_empty());
+                return;
+            }
+            Ok(Done::Fresh(fresh)) => return self.show_fresh(fresh, ctx),
+            Ok(Done::TurnOff(key)) => return self.turn_off(key, ctx),
+            Ok(Done::KeysChanged(said)) => {
+                self.keys_changed(ctx);
+                self.problem = Some(said.to_owned());
+                return;
+            }
             Ok(Done::Cancelled(text)) => self.problem = Some(text.to_owned()),
             // These leave the database as it was.
             Ok(Done::Read(files)) => return self.open_wizard(*files),
@@ -574,7 +683,7 @@ impl Dashboard {
         self.views.new_books(&s.books, &s.saved);
     }
 
-    fn save_settings(&mut self) {
+    pub(crate) fn save_settings(&mut self) {
         if self.job.is_none()
             && let Stage::Ready(s) = &self.stage
         {
@@ -587,7 +696,7 @@ impl Dashboard {
     }
 }
 
-fn open_folder(dir: &Path) -> Stage {
+fn open_folder(dir: &Path) -> (Stage, Option<File>) {
     let read_only = |e: std::io::Error| Stage::Blocked {
         title: "This folder is read-only",
         text: format!(
@@ -598,23 +707,28 @@ fn open_folder(dir: &Path) -> Stage {
         ),
     };
     if let Err(e) = folder::check(dir) {
-        return read_only(e);
+        return (read_only(e), None);
     }
     let claim = match folder::claim(dir) {
-        Err(e) => return read_only(e),
+        Err(e) => return (read_only(e), None),
         Ok(Some(claim)) => claim,
         Ok(None) => {
-            return Stage::Blocked {
+            let stage = Stage::Blocked {
                 title: "The app is already open",
                 text: format!(
                     "Another copy of the app is using this folder. Close this window and use the other one, or choose a different folder.\n\nFolder: {}",
                     dir.display()
                 ),
             };
+            return (stage, None);
         }
     };
-    match Session::open(dir, claim) {
-        Ok(s) => Stage::Ready(Box::new(s)),
+    let opened = look(dir).and_then(|state| match state {
+        State::Locked(keys) => Ok(Stage::Locked(Box::new(LockScreen::new(dir.to_owned(), *keys)))),
+        State::Open => Session::open(dir, Db::new(dir, None)).map(|s| Stage::Ready(Box::new(s))),
+    });
+    let stage = match opened {
+        Ok(stage) => stage,
         Err(e) => Stage::Blocked {
             title: "The database did not open",
             text: format!(
@@ -622,12 +736,14 @@ fn open_folder(dir: &Path) -> Stage {
                 dir.join(FILE_NAME).display()
             ),
         },
-    }
+    };
+    (stage, Some(claim))
 }
 
 /// Where the data is kept. Returns true if the sample should be removed.
 fn show_storage(ui: &mut Ui, s: &Session, busy: bool) -> bool {
-    ui.weak(format!("Stored in {}", s.dir.display()));
+    let lock = if s.db.is_encrypted() { "encrypted" } else { "not encrypted" };
+    ui.weak(format!("Stored in {}, {lock}. You can change that in Settings.", s.dir.display()));
     if s.in_onedrive {
         ui.label("This folder is inside OneDrive, so Windows may copy your data to the cloud. To keep it on this PC, move the app and its data folder somewhere else.");
     }

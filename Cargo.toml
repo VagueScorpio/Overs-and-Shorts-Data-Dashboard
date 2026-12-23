@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/engine", "crates/import", "crates/scan", "crates/storage", "crates/app"]
 
 [workspace.package]
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -16,11 +16,14 @@ osd-import = { path = "crates/import" }
 osd-scan = { path = "crates/scan" }
 osd-storage = { path = "crates/storage" }
 chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
-rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl", "blob"] }
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl", "blob", "hooks"] }
 rust_xlsxwriter = { version = "0.107.0", features = ["chrono"] }
 sha2 = "0.11.3"
 thiserror = "2"
 tempfile = "3.27.0"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+zeroize = { version = "1.9", features = ["derive"] }
 calamine = { version = "0.40.0", features = ["chrono"] }
 encoding_rs = "0.8"
 pdf-extract = "0.12.1"

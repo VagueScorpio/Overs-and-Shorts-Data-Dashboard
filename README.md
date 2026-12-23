@@ -6,9 +6,9 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.6 adds the scanned page reader. Optional encryption comes next.
+Version 1.7 adds optional encryption. Exports, reports and backup come next.
 
-Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 has updated.
+Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 or later has updated.
 
 | Version | Adds |
 |---|---|
@@ -46,9 +46,20 @@ The PC can misread a page, and handwriting and poor scans may read badly. Nothin
 
 This uses the page reader built into Windows 10 and later. If your PC has no language for it, the app explains how to add one. Microsoft supports this reader only in installed apps. It works in this portable one, but a Windows update could change that.
 
+### Locking your data with a password
+
+This is your choice, and it is off until you turn it on. Open **Settings**, choose **Protect my data with a password**, and keep the recovery key somewhere away from the PC. It is like putting the filing cabinet in a safe.
+
+- Everything the app stores is then encrypted: records, original files, documents, scans, page text, notes, layouts and settings.
+- Press **Lock now** when you walk away. The app also locks itself after 10 minutes without use. You can change that time.
+- If you forget the password, the recovery key opens your data once and lets you choose a new one.
+- **If you lose both the password and the recovery key, nobody can open your data again.**
+- Always copy or move the whole `data` folder. The two `.key` files in it are needed to open the database.
+- Copies of the folder made before you turned this on can still be read. So can files you save out of the app.
+
 ### Looking around
 
-The filter bar on top applies to every page except Documents, Own fields, Imports and Names. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
+The filter bar on top applies to every page except Documents, Own fields, Imports, Names and Settings. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
 
 - **Trends** shows change over time, by day, week, month or year.
 - **Calendar** shows one square for each day.
@@ -73,7 +84,7 @@ To try it with made-up workbooks, run `cargo run --release -p osd-engine --examp
 
 If the folder is read-only, the app says so and asks for another one.
 
-**Your data is not encrypted in this version.** Anyone who can open the `data` folder can read it.
+Unless you turn encryption on, anyone who can open the `data` folder can read it.
 
 ## Building it
 
@@ -96,7 +107,7 @@ The first build takes several minutes because it compiles OpenSSL. Later builds 
 | `crates/engine` | Money, records, measures, sample data. No screens and no disk access. |
 | `crates/import` | Reads spreadsheets, layout profiles, checks and the text in documents. |
 | `crates/scan` | Page pictures: cleans them up and reads them with Windows. |
-| `crates/storage` | The database, held in one file. |
+| `crates/storage` | The database, held in one file, and its encryption. |
 | `crates/app` | The window. It shows what the engine works out. |
 
 ## Privacy

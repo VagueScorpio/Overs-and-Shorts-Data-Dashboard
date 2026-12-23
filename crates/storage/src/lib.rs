@@ -14,11 +14,14 @@ mod compare;
 mod extras;
 mod imports;
 mod people;
+mod vault;
 
 pub use compare::{Change, Changes};
 pub use extras::{DocumentRow, LoadPlan, PageRow, PageState, Source, Typed};
 pub use imports::ImportRow;
 pub use people::PersonRow;
+pub use vault::{Db, KEY_COPY, KEY_FILE, KeyFile, SHORTEST_PASSWORD, Secret, State, decrypt, encrypt, look, settle};
+pub use zeroize::Zeroizing;
 
 pub const FILE_NAME: &str = "over-short.db";
 
@@ -33,7 +36,7 @@ const MIGRATIONS: &[&str] = &[
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    #[error("The file is damaged, or it is locked with a password.")]
+    #[error("The file is damaged, or it is locked and its key file (over-short.key) is missing.")]
     WrongKeyOrDamaged,
     #[error(
         "This database was made by a newer version of the app (format {found}, this app knows {known}). Use the newer app to open it."
@@ -61,6 +64,32 @@ pub enum StorageError {
     NeedsDay,
     #[error("Cancelled. Nothing was imported.")]
     Cancelled,
+    #[error("That password is not right. Capital letters count.")]
+    WrongPassword,
+    #[error("That recovery key is not right. It has 32 letters and digits.")]
+    WrongRecovery,
+    #[error(
+        "Both key files (over-short.key and over-short-copy.key) are damaged. Put one back from a copy of this folder."
+    )]
+    KeyFileDamaged,
+    #[error(
+        "There is a key file here, but no database (over-short.db). Put the database back from a copy of this folder."
+    )]
+    DatabaseMissing,
+    #[error(
+        "This folder already has a key file that belongs to other data. Move over-short.key and over-short-copy.key somewhere else first."
+    )]
+    KeyFileInTheWay,
+    #[error("The converted copy did not match the original, so it was thrown away. Nothing was changed.")]
+    CopyDiffers,
+    #[error("Windows could not make a safe key. Nothing was changed.")]
+    CannotLock,
+    #[error("The database did not pass its check, so the one from before the change was kept: {}", .0.display())]
+    KeptOld(std::path::PathBuf),
+    #[error("The change worked, but this file could not be removed: {}. Close other programs that may use it, then start the app again.", .0.display())]
+    NotRemoved(std::path::PathBuf),
+    #[error("A file could not be read or written. ({0})")]
+    File(#[from] std::io::Error),
     #[error("Database problem: {0}")]
     Database(rusqlite::Error),
 }
@@ -76,9 +105,9 @@ impl From<rusqlite::Error> for StorageError {
 
 type Result<T> = std::result::Result<T, StorageError>;
 
-/// The random data key. A password will unlock this key in the encryption
-/// phase; the password itself never reaches the database.
-#[derive(Clone)]
+/// The random key that locks the database. It is cleared from memory when it
+/// is no longer used. A password never reaches the database itself.
+#[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct DataKey(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +174,8 @@ impl Store {
     pub fn open(path: &Path, key: Option<&DataKey>) -> Result<Store> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut db = Connection::open_with_flags(path, flags)?;
-        if let Some(DataKey(bytes)) = key {
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            db.pragma_update(None, "key", format!("x'{hex}'"))?;
+        if let Some(key) = key {
+            db.pragma_update(None, "key", key.for_sqlite().as_str())?;
         }
         db.busy_timeout(Duration::from_secs(5))?;
         // Scratch tables stay in memory, so nothing readable reaches the disk.

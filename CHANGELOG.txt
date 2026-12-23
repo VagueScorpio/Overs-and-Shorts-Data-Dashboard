@@ -9,6 +9,7 @@ TABLE OF CONTENTS
   6. Version 1.5 - Notes, info, transactions, own fields and documents
      (December 23, 2026)
   7. Version 1.6 - Scanned page reader (December 23, 2026)
+  8. Version 1.7 - Optional encryption (December 23, 2026)
 
 
 ================================================================
@@ -333,3 +334,60 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.6.md.
+
+
+================================================================
+8. VERSION 1.7 - OPTIONAL ENCRYPTION (December 23, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - From 1.6: nothing special. If you leave encryption off, 1.6 can still
+    open the data.
+  - From 1.5 or earlier: copy your "data" folder first, as for 1.6.
+  - Once you turn encryption on, only version 1.7 and later can open the data.
+
+WHAT CHANGED
+  - You can lock your data with a password. It is off until you turn it on.
+    The app offers it when it is empty, and on the new Settings page.
+  - It covers everything the app stores: records, original files, documents,
+    scans, page text, notes, layouts and settings.
+  - You get a recovery key, shown once. If you forget the password, it opens
+    your data one time, and you choose a new password and get a new key.
+  - You can change the password, make a new recovery key, or turn encryption
+    off again. Each asks for the password first.
+  - "Lock now" locks the app. It also locks itself after 10 minutes without
+    use, even when minimized. You can pick another time, or never.
+  - Work that is still running is finished before the app locks.
+  - Saving a file out of the app says that the copy is not encrypted.
+
+WHY
+  - The data names people and their mistakes. On a shared PC or a lost USB
+    stick, anyone could read it.
+
+HOW
+  - The database is locked with a long random key. A small key file holds that
+    key, locked twice: once with your password, once with the recovery key.
+    It is like a key safe with two doors. A new password changes one door and
+    leaves the filing cabinet alone.
+  - Well-known libraries do all of the encryption: SQLCipher for the database,
+    Argon2id for the password and XChaCha20-Poly1305 for the key.
+  - Turning it on or off makes a new copy, compares every value with the
+    original, swaps the two, opens the new one, and only then removes the
+    old one. If the PC stops part way, the app starts from a complete copy.
+  - The old readable file is written over before it is deleted.
+  - There are two copies of the key file, in case one is damaged.
+
+LIMITS
+  - If both the password and the recovery key are lost, the data is lost.
+  - Copies of the data folder made earlier can still be read. After a password
+    change, earlier copies still open with the old password.
+  - USB sticks and SSDs can keep old pieces of a file that no app can reach.
+    For full protection, also use BitLocker.
+  - Encryption protects data at rest. It cannot protect against a harmful
+    program that runs while the app is unlocked.
+  - A half-typed note, form or import is not kept when the app locks.
+  - Before you unlock, the app uses the light or dark theme of Windows. Your
+    own choice is locked away with the data.
+
+TESTING
+  - See docs/TEST-NOTES-v1.7.md.

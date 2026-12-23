@@ -50,6 +50,11 @@ struct Window {
 }
 
 impl eframe::App for Window {
+    /// Also called while the window is minimized, so the app can lock itself.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.dashboard.tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Windows ignores a title bar color set before the window is showing,
         // which left white text on a white bar in the dark theme. Showing it can

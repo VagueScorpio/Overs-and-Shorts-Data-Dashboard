@@ -8,7 +8,7 @@ use crate::wizard::{Action, Checked, Step, Wizard, questions};
 use eframe::egui;
 use osd_engine::About;
 use osd_import::{ATTACHABLE, Book, Profile, ReadError, issues_to_json, read};
-use osd_storage::{BatchKind, Changes, FILE_NAME, Import, StorageError, Store};
+use osd_storage::{BatchKind, Changes, Import, StorageError, Store};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,7 @@ pub(crate) enum Ask {
     Documents(Option<About>),
     /// Where to write a copy of this document, and its name.
     SaveCopy(i64, String),
+    RecoveryKey,
 }
 
 const ENDINGS: [&str; 7] = ["xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv"];
@@ -47,11 +48,11 @@ impl Dashboard {
         }
         paths.sort();
         paths.dedup();
-        let db = s.dir.join(FILE_NAME);
+        let db = s.db.clone();
         self.page = Page::Imports;
         self.problem = None;
         self.job = Some(Job::start("Reading the files", true, ctx, move |p| {
-            let store = Store::open(&db, None).map_err(text)?;
+            let store = db.open().map_err(text)?;
             let mut out = ReadFiles { books: Vec::new(), failed: Vec::new(), before: Vec::new() };
             let total = paths.len() as f32;
             for (i, path) in paths.iter().enumerate() {
@@ -104,6 +105,12 @@ impl Dashboard {
     /// given window, so it opens over it and cannot get lost behind it.
     pub fn open_dialog(&mut self, window: &(impl HasWindowHandle + HasDisplayHandle), ctx: &egui::Context) {
         let Some(ask) = self.ask.take() else { return };
+        self.run_dialog(ask, window, ctx);
+        // The time spent choosing a file is not idle time.
+        self.active = std::time::Instant::now();
+    }
+
+    fn run_dialog(&mut self, ask: Ask, window: &(impl HasWindowHandle + HasDisplayHandle), ctx: &egui::Context) {
         let dialog = rfd::FileDialog::new().set_parent(window);
         let profiles = |d: rfd::FileDialog| d.add_filter("Layout profile", &["json"]);
         match ask {
@@ -130,6 +137,12 @@ impl Dashboard {
                 let dialog = dialog.set_title("Save a copy").set_file_name(name).set_directory(folder::app_folder());
                 if let Some(path) = dialog.save_file() {
                     self.write_copy(id, &path);
+                }
+            }
+            Ask::RecoveryKey => {
+                let dialog = dialog.set_title("Save the recovery key").set_file_name("Recovery key.txt");
+                if let Some(path) = dialog.add_filter("Text", &["txt"]).save_file() {
+                    self.save_recovery(&path);
                 }
             }
             Ask::OpenProfile => {
@@ -164,7 +177,7 @@ impl Dashboard {
     pub fn export_profile(&mut self, path: &Path) {
         let Some(w) = &self.wizard else { return };
         self.problem = Some(match std::fs::write(path, w.profile.to_json()) {
-            Ok(()) => format!("Exported to {}.", path.display()),
+            Ok(()) => format!("Exported to {}.{}", path.display(), self.plain_copy_note()),
             Err(e) => format!("The profile was not exported. ({e})"),
         });
     }
@@ -228,12 +241,12 @@ impl Dashboard {
 
     fn check(&mut self, ctx: &egui::Context) {
         let (Stage::Ready(s), Some(w)) = (&self.stage, &self.wizard) else { return };
-        let (db, books) = (s.dir.join(FILE_NAME), Arc::clone(&w.books));
+        let (db, books) = (s.db.clone(), Arc::clone(&w.books));
         let (profile, choices) = (w.profile.clone(), w.choices.clone());
         self.problem = None;
         self.job = Some(Job::start("Checking the files", false, ctx, move |_| {
             let reading = read(&books, &profile, &choices);
-            let store = Store::open(&db, None).map_err(text)?;
+            let store = db.open().map_err(text)?;
             let known: Vec<_> = store.people().map_err(text)?.into_iter().map(|p| (p.site, p.name)).collect();
             let questions = questions(&reading, &known, &store.known_different().map_err(text)?);
             Ok(Done::Checked(Checked { reading: Arc::new(reading), questions }))
@@ -255,10 +268,10 @@ impl Dashboard {
     fn compare(&mut self, ctx: &egui::Context) {
         let (Stage::Ready(s), Some(w)) = (&self.stage, &self.wizard) else { return };
         let Some(checked) = &w.checked else { return };
-        let (db, reading, answers) = (s.dir.join(FILE_NAME), Arc::clone(&checked.reading), w.answers());
+        let (db, reading, answers) = (s.db.clone(), Arc::clone(&checked.reading), w.answers());
         self.problem = None;
         self.job = Some(Job::start("Comparing with what is here", false, ctx, move |_| {
-            let store = Store::open(&db, None).map_err(text)?;
+            let store = db.open().map_err(text)?;
             store.compare(&reading.data, &answers).map(Done::Compared).map_err(text)
         }));
     }
@@ -274,11 +287,11 @@ impl Dashboard {
     fn import(&mut self, ctx: &egui::Context) {
         let (Stage::Ready(s), Some(w)) = (&self.stage, &self.wizard) else { return };
         let Some(checked) = &w.checked else { return };
-        let (db, reading, answers) = (s.dir.join(FILE_NAME), Arc::clone(&checked.reading), w.answers());
+        let (db, reading, answers) = (s.db.clone(), Arc::clone(&checked.reading), w.answers());
         let (profile, keep_missing, drop_sample) = (w.profile.clone(), w.keep_missing, w.has_sample && w.drop_sample);
         self.problem = None;
         self.job = Some(Job::start("Importing", true, ctx, move |p| {
-            let mut store = Store::open(&db, None).map_err(text)?;
+            let mut store = db.open().map_err(text)?;
             let import = Import {
                 kind: BatchKind::Import,
                 data: &reading.data,
@@ -305,10 +318,10 @@ impl Dashboard {
         match action {
             ImportsAction::Choose => self.ask = Some(Ask::Spreadsheets),
             ImportsAction::Undo(id) => {
-                let (db, id) = (s.dir.join(FILE_NAME), *id);
+                let (db, id) = (s.db.clone(), *id);
                 self.problem = None;
                 self.job = Some(Job::start("Undoing the import", false, ctx, move |_| {
-                    Store::open(&db, None).and_then(|mut store| store.roll_back(id)).map_err(text)?;
+                    db.open().and_then(|mut store| store.roll_back(id)).map_err(text)?;
                     Ok(Done::Changed)
                 }));
             }

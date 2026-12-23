@@ -14,6 +14,7 @@ mod grid;
 mod importing;
 mod job;
 mod lens;
+mod locks;
 mod log;
 mod look;
 mod pages;
