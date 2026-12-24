@@ -527,8 +527,9 @@ WHAT CHANGED
 
 WHY
   - In a hands-on test of 1.9, the app was still open after almost 11
-    minutes, with the lock set to 10. Two later tries did lock. The exact
-    trigger was not caught, but the app counted things that are not use.
+    minutes, with the lock set to 10. What set it off that time was not
+    caught. But focus changes and tiny mouse shakes, sent on purpose, kept
+    1.9 open past its time, and do not keep 1.9.1 open.
   - The other three cost time or left people guessing.
 
 HOW
