@@ -11,6 +11,7 @@ TABLE OF CONTENTS
   7. Version 1.6 - Scanned page reader (December 23, 2026)
   8. Version 1.7 - Optional encryption (December 23, 2026)
   9. Version 1.8 - Exports, reports and backup (December 23, 2026)
+ 10. Version 1.9 - Full test pass and user manual (December 23, 2026)
 
 
 ================================================================
@@ -461,3 +462,44 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.8.md.
+
+
+================================================================
+10. VERSION 1.9 - FULL TEST PASS AND USER MANUAL (December 23, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - From 1.6, 1.7 or 1.8: nothing special. The database is the same.
+  - From 1.5 or earlier: copy your "data" folder first, as for 1.6.
+
+WHAT CHANGED
+  - There is a user manual, a Word file on the GitHub releases page. It has
+    pictures, six tutorials, help for problems, and a glossary.
+  - A damaged .xlsb file no longer holds up an import for many seconds.
+  - If the drive is full, the app says so in plain words. Nothing changes.
+  - If the USB stick is pulled out, the app says how to go on.
+  - THIRD-PARTY-NOTICES.txt lists the open-source work inside the app, with
+    the license texts.
+
+WHY
+  - This is the last planned version, so everything was tested as a whole. It
+    is like a final walk through a new house: every door, tap and switch.
+  - The old messages for a full or missing drive came straight from Windows
+    and the database, and did not say what to do.
+
+HOW
+  - A new test damages spreadsheets in thousands of ways and reads each one.
+    Another does the same to scanned pages. Nothing may stop the app.
+  - A damaged .xlsb can claim to be a sheet of 100 million cells. The app
+    used to set that whole sheet out before looking at it. Now it takes one
+    cell at a time and stops at its limit.
+  - The manual's steps and figures were checked in the app. Its button names
+    were compared with the app's own text.
+
+LIMITS
+  - While a screen reader or similar program reads the window, the app slowly
+    uses more memory. Close it and open it again once a day in that case.
+  - See docs/TEST-NOTES-v1.9.md for what could not be tested.
+
+TESTING
+  - See docs/TEST-NOTES-v1.9.md.

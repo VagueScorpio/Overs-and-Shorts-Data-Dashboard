@@ -190,3 +190,49 @@ fn tools_do_what_they_say() {
         assert_eq!(Grid::of(&read(&p, &tongue()).unwrap(), &p), Grid::default());
     }
 }
+
+/// Windows does the opening, so this checks that nothing it gives back can
+/// stop the app. Set OSD_ROUNDS for a longer run.
+#[test]
+fn spoiled_files_never_stop_the_app() {
+    let rounds = std::env::var("OSD_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(40u64);
+    let small = PAGE.sized(300, 380);
+    let photo = |format| {
+        let rgb = small.dots.chunks(4).flat_map(|d| [d[0], d[1], d[2]]).collect();
+        let mut out = Cursor::new(Vec::new());
+        image::RgbImage::from_raw(300, 380, rgb).unwrap().write_to(&mut out, format).unwrap();
+        out.into_inner()
+    };
+    let files = [
+        ("a.pdf", make_pdf(&[Page::Text(&[(72.0, 80.0, 18.0, "Daily counts")]), Page::Scan(&small)])),
+        ("a.tif", make_tiff(&[&small, &small])),
+        ("a.bmp", make_bmp(&small)),
+        ("a.png", photo(image::ImageFormat::Png)),
+        ("a.jpg", photo(image::ImageFormat::Jpeg)),
+    ];
+    for (name, good) in files {
+        let (mut shown, mut refused) = (0, 0);
+        for round in 0..rounds {
+            let mut bad = good.clone();
+            let mut n = round.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            for _ in 0..=round % 5 {
+                n = (n ^ (n >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                // Half of the damage goes in the first bytes, where the sizes are.
+                let reach = if n % 2 == 0 { bad.len().min(200) } else { bad.len() };
+                let at = (n >> 8) as usize % reach;
+                bad[at] = (n >> 40) as u8;
+                if n % 11 == 0 {
+                    bad.truncate(at.max(1));
+                }
+            }
+            let Ok(pages) = Pages::open(name, &bad) else {
+                refused += 1;
+                continue;
+            };
+            for page in 0..pages.count.min(3) {
+                shown += u32::from(pages.page(page).is_ok_and(|p| p.dots.len() == p.width * p.height * 4));
+            }
+        }
+        println!("{name}: {rounds} tries, {refused} refused, {shown} pages shown");
+    }
+}

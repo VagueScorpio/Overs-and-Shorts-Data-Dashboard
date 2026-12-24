@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.8 adds exports, reports and full backups. A full test pass and the user manual come next.
+Version 1.9 is complete: every planned feature is in. It adds a full test pass and a user manual, a Word file on the [releases page](../../releases).
 
 Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 or later has updated.
 
@@ -21,7 +21,7 @@ Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions can
 | 1.6 | Scanned page reader |
 | 1.7 | Optional encryption |
 | 1.8 | Exports, Legend, shareable reports, backup |
-| 1.9 | Full test pass, user manual, release |
+| 1.9 | Full test pass, user manual |
 
 ## Using it
 
@@ -73,7 +73,6 @@ In **Settings**, **Back up everything** saves one zip with all your data. **Rest
 
 If your data is encrypted, so is the backup, and it opens with the password or recovery key you had when you made it. If not, you can give the backup a password of its own. **There is no recovery key for that one.**
 
-### Looking around
 ### Looking around
 
 The filter bar on top applies to every page except Documents, Own fields, Imports, Names and Settings. Click an attendant or site to see more, and click a number to open the records behind it. Click a heading to sort.
@@ -135,4 +134,4 @@ Never add real work or employee data to this repo. `.gitignore` blocks spreadshe
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The app is built with other people's open-source work. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists it, with the license texts. After you change a library, run `perl tools/notices.pl` to bring that file up to date.

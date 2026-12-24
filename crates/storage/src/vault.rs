@@ -608,7 +608,7 @@ pub(crate) fn wipe(path: &Path) -> Result<()> {
     // Deleting it matters even if writing over it did not work.
     let written = patiently(|| OpenOptions::new().write(true).open(path)).and_then(|mut f| over(&mut f));
     remove(path)?;
-    written.map_err(StorageError::File)
+    Ok(written?)
 }
 
 pub(crate) fn remove(path: &Path) -> Result<()> {

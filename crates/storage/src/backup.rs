@@ -57,8 +57,8 @@ fn broken(_: impl std::fmt::Display) -> StorageError {
 
 fn zipped(e: zip::result::ZipError) -> StorageError {
     match e {
-        zip::result::ZipError::Io(e) => StorageError::File(e),
-        e => StorageError::File(io::Error::other(e)),
+        zip::result::ZipError::Io(e) => e.into(),
+        e => io::Error::other(e).into(),
     }
 }
 
@@ -139,7 +139,7 @@ fn pack(
             "This is a full backup from the Overs and Shorts Data Dashboard.\r\n\r\n{lock}\r\n\r\nTo use it, open the app, go to Settings and choose \"Restore a backup\".\r\n"
         );
         put(READ_ME, words.as_bytes())?;
-        let file = out.finish().map_err(zipped)?.into_inner().map_err(|e| StorageError::File(e.into_error()))?;
+        let file = out.finish().map_err(zipped)?.into_inner().map_err(|e| e.into_error())?;
         file.sync_all()?;
         drop(file);
         // Reading it back is the only proof that it can be read.

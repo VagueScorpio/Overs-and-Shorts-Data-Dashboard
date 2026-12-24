@@ -140,7 +140,7 @@ fn read_tabs(name: &str, bytes: &[u8], go: &mut dyn FnMut() -> bool) -> Result<(
             return Ok((read_xlsx(bytes, go)?, true));
         }
         return if inside.iter().any(|n| n == "xl/workbook.bin") {
-            Ok((read_other(calamine::Xlsb::new(Cursor::new(bytes)).map_err(damaged)?, go)?, false))
+            Ok((read_xlsb(bytes, go)?, false))
         } else if inside.iter().any(|n| n == "content.xml") {
             Ok((read_other(calamine::Ods::new(Cursor::new(bytes)).map_err(damaged)?, go)?, false))
         } else {
@@ -197,6 +197,32 @@ fn read_xlsx(bytes: &[u8], go: &mut dyn FnMut() -> bool) -> Result<Vec<Tab>, Rea
         for (row, col) in styles.no_result {
             if tab.cell(row, col).is_none() {
                 tab.put(row, col, Value::NoResult, Look::default())?;
+            }
+        }
+        tab.name = sheet.name;
+        tabs.push(tab);
+    }
+    Ok(tabs)
+}
+
+/// Cell by cell, for the same reason as xlsx.
+fn read_xlsb(bytes: &[u8], go: &mut dyn FnMut() -> bool) -> Result<Vec<Tab>, ReadError> {
+    let mut book = calamine::Xlsb::new(Cursor::new(bytes)).map_err(damaged)?;
+    let mut tabs = Vec::new();
+    for sheet in book.sheets_metadata().to_vec() {
+        if !go() {
+            return Err(ReadError::Cancelled);
+        }
+        if sheet.typ != SheetType::WorkSheet {
+            continue;
+        }
+        let mut tab = Tab { hidden: sheet.visible != SheetVisible::Visible, ..Tab::default() };
+        let mut cells = book.worksheet_cells_reader(&sheet.name).map_err(damaged)?;
+        while let Some(cell) = cells.next_cell().map_err(damaged)? {
+            let (row, col) = cell.get_position();
+            let Ok(col) = u16::try_from(col) else { continue };
+            if let Some(value) = value(&Data::from(cell.get_value().clone())) {
+                tab.put(row, col, value, Look::default())?;
             }
         }
         tab.name = sheet.name;

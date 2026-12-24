@@ -98,8 +98,12 @@ pub enum StorageError {
     BackupDamaged,
     #[error("Your data is encrypted, but this older backup can still be read: {}. Delete it if you do not need it.", .0.display())]
     BackupReadable(std::path::PathBuf),
+    #[error("The drive is full. Free some space on it, then try again.")]
+    DriveFull,
+    #[error("The app cannot reach its data. If it is on a USB stick, plug it back in, then start the app again. ({0})")]
+    OutOfReach(rusqlite::Error),
     #[error("A file could not be read or written. ({0})")]
-    File(#[from] std::io::Error),
+    File(std::io::Error),
     #[error("Database problem: {0}")]
     Database(rusqlite::Error),
 }
@@ -108,7 +112,18 @@ impl From<rusqlite::Error> for StorageError {
     fn from(e: rusqlite::Error) -> Self {
         match e.sqlite_error_code() {
             Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => StorageError::WrongKeyOrDamaged,
+            Some(ErrorCode::DiskFull) => StorageError::DriveFull,
+            Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => StorageError::OutOfReach(e),
             _ => StorageError::Database(e),
+        }
+    }
+}
+
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::StorageFull => StorageError::DriveFull,
+            _ => StorageError::File(e),
         }
     }
 }
@@ -482,5 +497,35 @@ impl Ids {
         tx.execute("UPDATE attendant SET person_id = id WHERE id = ?1 AND person_id IS NULL", [id])?;
         self.attendants.insert(key, id);
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osd_engine::synthetic::{Plan, generate};
+
+    #[test]
+    fn a_full_drive_changes_nothing_and_is_explained() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join(FILE_NAME), None).unwrap();
+        let small = generate(Plan::SMALL, |_| true).unwrap();
+        s.add(Import::new(BatchKind::Sample, &small), |_| true).unwrap();
+        let before = s.counts().unwrap();
+
+        // SQLite gives the same answer when the file may not grow as when the
+        // drive is full.
+        let pages: i64 = s.db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        s.db.pragma_update_and_check(None, "max_page_count", pages + 20, |_| Ok(())).unwrap();
+        let more = generate(Plan { seed: 8, years: 2, ..Plan::SMALL }, |_| true).unwrap();
+        let e = s.add(Import::new(BatchKind::Sample, &more), |_| true).unwrap_err();
+        assert!(matches!(e, StorageError::DriveFull), "{e}");
+        assert!(s.is_healthy().unwrap());
+        assert_eq!(s.counts().unwrap(), before);
+
+        s.db.pragma_update_and_check(None, "max_page_count", 1_000_000_000, |_| Ok(())).unwrap();
+        s.add(Import::new(BatchKind::Sample, &more), |_| true).unwrap();
+        let e = StorageError::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
+        assert_eq!(e.to_string(), "The drive is full. Free some space on it, then try again.");
     }
 }

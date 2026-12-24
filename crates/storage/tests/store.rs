@@ -129,7 +129,7 @@ fn unusable_files_give_clear_errors() {
     rusqlite::Connection::open(&newer).unwrap().pragma_update(None, "user_version", 999).unwrap();
     assert!(matches!(Store::open(&newer, None), Err(StorageError::TooNew { found: 999, .. })));
 
-    assert!(matches!(Store::open(&dir.path().join("no/such/folder.db"), None), Err(StorageError::Database(_))));
+    assert!(matches!(Store::open(&dir.path().join("no/such/folder.db"), None), Err(StorageError::OutOfReach(_))));
 }
 
 #[test]
