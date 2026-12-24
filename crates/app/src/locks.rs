@@ -926,9 +926,10 @@ impl Dashboard {
         self.lock(ctx);
     }
 
-    /// Any key, click or movement over the window counts as use.
+    /// Typing, clicks, scrolling and real mouse travel count as use. A change of
+    /// focus or a bump of the desk does not, or the app might never lock.
     pub(crate) fn note_use(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| !i.events.is_empty()) {
+        if ctx.input(|i| is_use(&i.events, &mut self.pointer)) {
             self.active = Instant::now();
         }
     }
@@ -985,5 +986,60 @@ impl Dashboard {
             Stage::Ready(s) if s.db.is_encrypted() => " This copy is not encrypted.",
             _ => "",
         }
+    }
+}
+
+/// How far the mouse must travel, in points, before it counts.
+const TRAVEL: f32 = 4.0;
+
+/// `last` is where the mouse was when it last counted.
+fn is_use(events: &[egui::Event], last: &mut Option<egui::Pos2>) -> bool {
+    use egui::Event as E;
+    let mut used = false;
+    for e in events {
+        used |= match e {
+            E::PointerMoved(to) => {
+                let from = *last.get_or_insert(*to);
+                let moved = from.distance(*to) >= TRAVEL;
+                if moved {
+                    *last = Some(*to);
+                }
+                moved
+            }
+            E::MouseMoved(_) | E::PointerGone | E::WindowFocused(_) | E::ModifiersChanged(_) => false,
+            _ => true,
+        };
+    }
+    used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, Vec2, pos2};
+
+    #[test]
+    fn only_real_use_keeps_the_app_open() {
+        let mut last = None;
+        let still = [
+            Event::PointerMoved(pos2(100.0, 100.0)),
+            Event::WindowFocused(false),
+            Event::WindowFocused(true),
+            Event::ModifiersChanged(Modifiers::NONE),
+            Event::PointerGone,
+            Event::MouseMoved(Vec2::new(1.0, 0.0)),
+        ];
+        for _ in 0..50 {
+            assert!(!is_use(&still, &mut last));
+        }
+        // A shaking desk moves the mouse back and forth, but not away.
+        for i in 0..50 {
+            assert!(!is_use(&[Event::PointerMoved(pos2(100.0 + (i % 3) as f32, 100.0))], &mut last));
+        }
+        // Slow travel adds up.
+        let slow = (0..20).filter(|i| is_use(&[Event::PointerMoved(pos2(100.0 + *i as f32, 100.0))], &mut last));
+        assert_eq!(slow.count(), 4);
+        assert!(is_use(&[Event::Text("a".into())], &mut last));
+        assert!(is_use(&[Event::Zoom(1.1)], &mut last));
     }
 }

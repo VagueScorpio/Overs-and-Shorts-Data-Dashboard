@@ -422,7 +422,7 @@ impl Wizard {
             let can_save = !busy && !name.is_empty() && name != EXAMPLE;
             let save =
                 ui.add_enabled(can_save, egui::Button::new(if is_saved { "Save changes" } else { "Save profile" }));
-            if save.on_disabled_hover_text("Give the profile a name of its own first.").clicked() {
+            if save.clicked() {
                 action = Some(Action::SaveProfile);
             }
             if ui
@@ -438,6 +438,9 @@ impl Wizard {
                 self.confirm_delete = true;
             }
         });
+        if matches!(self.profile.name.trim(), "" | EXAMPLE) {
+            ui.weak("To save this layout as a profile, give it a name of its own.");
+        }
         if self.confirm_delete {
             ui.horizontal(|ui| {
                 ui.label("Delete this profile?");

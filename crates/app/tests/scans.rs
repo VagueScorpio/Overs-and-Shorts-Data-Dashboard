@@ -203,12 +203,12 @@ fn a_table_on_a_scan_counts_once_it_is_confirmed() {
 
     click(&mut w, next);
     assert!(sees(&w, "Read figures from a table") && sees(&w, "◄ Back to the page"));
-    for (col, role) in [("A", "Date"), ("B", "Transactions"), ("C", "Dollar volume")] {
-        menu(&mut w, &format!("{col}: not used"));
-        w.get_by_role_and_label(Role::RadioButton, role).click();
-        w.run();
-        close_menu(&mut w);
-    }
+    // Two headings are exactly the names of choices, so they are filled in.
+    assert!(sees(&w, "A: Date") && sees(&w, "B: Transactions"));
+    menu(&mut w, "C: not used");
+    w.get_by_role_and_label(Role::RadioButton, "Dollar volume").click();
+    w.run();
+    close_menu(&mut w);
     let site = b.records[0].site.clone();
     pick_site(&mut w, "The whole table is for: choose one", &site);
     click(&mut w, "Check the table");

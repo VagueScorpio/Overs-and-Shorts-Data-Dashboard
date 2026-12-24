@@ -505,3 +505,24 @@ fn a_file_that_is_no_backup_is_refused() {
     assert!(!says(&w, "It holds") && !says(&w, "Restore it now"));
     assert!(says(&w, "backup"));
 }
+
+/// Another window coming and going, or a bump of the desk, is not use.
+#[test]
+fn a_window_nobody_uses_still_locks() {
+    use eframe::egui::{Event, pos2};
+    let (dir, w, _) = encrypted();
+    drop(w);
+    let mut w = open_with(dir.path(), [1200.0, 760.0], 1.0, Plan::SMALL, Some(Duration::from_millis(1500)));
+    w.run_steps(3);
+    unlock(&mut w, PASSWORD);
+    let start = Instant::now();
+    let mut i = 0;
+    while start.elapsed() < Duration::from_millis(3000) {
+        i += 1;
+        w.event(Event::WindowFocused(i % 2 == 0));
+        w.event(Event::PointerMoved(pos2(300.0 + (i % 2) as f32, 300.0)));
+        w.step();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    w.get_by_label("Your data is locked");
+}

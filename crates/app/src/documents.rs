@@ -343,18 +343,21 @@ pub struct Loader {
     pub map: TableMap,
     /// What was chosen for headings before, by their text in lower case.
     known: BTreeMap<String, Role>,
+    /// What each choice is called, in lower case.
+    named: BTreeMap<String, Role>,
     pub checked: Option<Checked>,
     pub add_unknown: bool,
     /// For a scanned page, which part of it each cell is.
     pub regions: HashMap<String, String>,
 }
 
+const STANDARD: [Role; 5] = [Role::Date, Role::Site, Role::Attendant, Role::Transactions, Role::Dollars];
 const FIRST_ROWS: usize = 12;
 const MOST_COLS: u16 = 60;
 const MOST_LISTED: usize = 200;
 
 impl Loader {
-    pub fn new(document: i64, name: String, book: Book, known: BTreeMap<String, Role>) -> Loader {
+    pub fn new(document: i64, name: String, book: Book, known: BTreeMap<String, Role>, fields: &[Custom]) -> Loader {
         let tab = book.tabs.iter().position(|t| !t.hidden && !t.cells.is_empty()).unwrap_or(0);
         let mut l = Loader {
             document,
@@ -363,6 +366,7 @@ impl Loader {
             tab,
             map: TableMap::default(),
             known,
+            named: names(fields),
             checked: None,
             add_unknown: false,
             regions: HashMap::new(),
@@ -389,6 +393,17 @@ impl Loader {
         for col in 0..self.cols() {
             let role = self.known.get(&self.heading(col).to_lowercase()).copied();
             if let Some(role) = role.filter(|r| !self.map.roles.values().any(|used| used == r)) {
+                self.map.roles.insert(col, role);
+            }
+        }
+        // A heading that is exactly the name of a choice needs no asking. If two
+        // columns have the same heading, which one is meant is not clear.
+        let headings: Vec<_> = (0..self.cols()).map(|c| self.heading(c).to_lowercase()).collect();
+        for (col, heading) in headings.iter().enumerate() {
+            let Some(role) = self.named.get(heading).copied() else { continue };
+            let once = headings.iter().filter(|h| *h == heading).count() == 1;
+            let col = col as u16;
+            if once && !self.map.roles.contains_key(&col) && !self.map.roles.values().any(|used| *used == role) {
                 self.map.roles.insert(col, role);
             }
         }
@@ -487,6 +502,7 @@ impl Loader {
             }
         });
         ui.label("Use the menu above each column to say what it holds. Leave the others alone.");
+        ui.label("Columns with a heading the app knows are filled in for you. Check them.");
         let Some(tab) = book.tabs.get(self.tab).filter(|t| !t.cells.is_empty()) else {
             ui.label("This tab is empty.");
             return;
@@ -500,10 +516,7 @@ impl Loader {
                         let mut pick = now;
                         ui.radio_value(&mut pick, None, "Not used");
                         let own = fields.iter().map(|f| Role::Field(f.id));
-                        for r in [Role::Date, Role::Site, Role::Attendant, Role::Transactions, Role::Dollars]
-                            .into_iter()
-                            .chain(own)
-                        {
+                        for r in STANDARD.into_iter().chain(own) {
                             ui.radio_value(&mut pick, Some(r), role_name(r, fields));
                         }
                         if pick != now {
@@ -599,6 +612,22 @@ fn more(ui: &mut Ui, total: usize) {
     }
 }
 
+/// The standard choices and the own fields by name. A name with two meanings is
+/// left out.
+fn names(fields: &[Custom]) -> BTreeMap<String, Role> {
+    let mut out = BTreeMap::new();
+    let mut twice = Vec::new();
+    let own = fields.iter().map(|f| Role::Field(f.id));
+    for r in STANDARD.into_iter().chain(own) {
+        let name = role_name(r, fields).trim().to_lowercase();
+        if out.insert(name.clone(), r).is_some() {
+            twice.push(name);
+        }
+    }
+    out.retain(|name, _| !twice.contains(name));
+    out
+}
+
 fn role_name(r: Role, fields: &[Custom]) -> String {
     match r {
         Role::Date => "Date".to_owned(),
@@ -613,6 +642,30 @@ fn role_name(r: Role, fields: &[Custom]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_with_a_known_name_are_filled_in() {
+        let field = Custom {
+            id: 7,
+            name: "Lanes".to_owned(),
+            kind: osd_engine::FieldKind::Number,
+            scope: osd_engine::Scope::Record,
+        };
+        let load = |headings: &[&str], known: BTreeMap<String, Role>| {
+            let rows = [headings.iter().map(|h| h.to_string()).collect(), vec!["1".to_owned(); headings.len()]];
+            let book = Book::from_rows("t.csv", "t", &rows).unwrap();
+            Loader::new(1, "t.csv".to_owned(), book, known, std::slice::from_ref(&field)).map.roles
+        };
+        let all =
+            load(&["Date", " SITE ", "Attendant", "transactions", "Dollar volume", "Lanes", "Other"], BTreeMap::new());
+        let want = [Role::Date, Role::Site, Role::Attendant, Role::Transactions, Role::Dollars, Role::Field(7)];
+        assert_eq!(all, (0u16..).zip(want).collect());
+        // Close is not enough, and two alike are left to the user.
+        assert!(load(&["Dates", "Transactions", "Transactions"], BTreeMap::new()).is_empty());
+        // What was chosen before comes first.
+        let known = BTreeMap::from([("handled".to_owned(), Role::Transactions)]);
+        assert_eq!(load(&["Transactions", "Handled"], known), BTreeMap::from([(1, Role::Transactions)]));
+    }
 
     #[test]
     fn a_match_is_shown_with_what_surrounds_it() {

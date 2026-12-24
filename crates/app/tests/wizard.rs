@@ -218,7 +218,15 @@ fn profiles_are_saved_and_offered_again() {
     let mut w = open(dir.path(), Theme::Light, 1.0);
     drop_files(&mut w, &paths);
     name_sites(&mut w);
+    assert!(sees(&w, "To save this layout as a profile, give it a name of its own."));
+    // Other pages say that an import is waiting.
+    press(&mut w, "Trends");
+    assert!(sees(&w, "An import is waiting."));
+    shot(&mut w, "w8-waiting.png");
+    press(&mut w, "Go back to it");
+    assert!(!sees(&w, "An import is waiting."));
     type_into(&mut w, "Name", 0, "My sheets");
+    assert!(!sees(&w, "give it a name of its own"));
     press(&mut w, "Save profile");
     assert!(sees(&w, "Saved the profile"));
     // Share it, change it, and bring the shared copy back.

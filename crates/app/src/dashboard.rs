@@ -211,6 +211,8 @@ pub struct Dashboard {
     pub(crate) lock_minutes: u64,
     /// When the window was last used.
     pub(crate) active: Instant,
+    /// Where the mouse was when it last counted as use.
+    pub(crate) pointer: Option<egui::Pos2>,
     pub(crate) lock_asked: bool,
     /// A shorter wait before locking. Only tests set it.
     pub(crate) lock_test: Option<Duration>,
@@ -240,6 +242,7 @@ impl Dashboard {
             settings: SettingsPage::default(),
             lock_minutes: 0,
             active: Instant::now(),
+            pointer: None,
             lock_asked: false,
             lock_test: None,
         };
@@ -479,7 +482,8 @@ impl Dashboard {
                 self.lock_asked = true;
                 ui.ctx().request_repaint();
             }
-            ui.weak(concat!("Version ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")));
+            let version = env!("CARGO_PKG_VERSION");
+            ui.weak(format!("Version {}", version.strip_suffix(".0").unwrap_or(version)));
             ui.add_space(4.0);
         });
         ui.add_space(12.0);
@@ -579,6 +583,18 @@ impl Dashboard {
             egui::Panel::top("lock notice").show(ui, |ui| {
                 ui.add_space(6.0);
                 ui.strong(notice);
+                ui.add_space(6.0);
+            });
+        }
+        if self.wizard.is_some() && self.page != Page::Imports && self.job.is_none() {
+            egui::Panel::top("import waiting").show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("An import is waiting. Nothing from it is saved yet.");
+                    if ui.button("Go back to it").clicked() {
+                        self.page = Page::Imports;
+                    }
+                });
                 ui.add_space(6.0);
             });
         }

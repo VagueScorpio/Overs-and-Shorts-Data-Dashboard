@@ -885,7 +885,8 @@ impl Dashboard {
             s.store.setting(HEADINGS).ok().flatten().and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
         match Book::from_rows(&scan.name, &tab, &rows) {
             Ok(book) => {
-                let loader = Loader::new(scan.document, scan.name.clone(), book, known).with_regions(regions);
+                let loader = Loader::new(scan.document, scan.name.clone(), book, known, &s.books.extras.customs)
+                    .with_regions(regions);
                 self.views.documents.loader = Some(Box::new(loader));
             }
             Err(e) => self.problem = Some(e.to_string()),

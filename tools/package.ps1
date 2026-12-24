@@ -21,7 +21,7 @@ try {
     if ($text -match "Users[\\\/]+$([regex]::Escape($env:USERNAME))") { throw 'The exe still holds a personal folder path.' }
     if ($text -match '(?i)(vcruntime|msvcp)\w*\.dll') { throw 'The exe needs a Visual C++ runtime that a clean PC may not have.' }
 
-    $version = (Select-String Cargo.toml -Pattern '^version = "(\d+\.\d+)').Matches[0].Groups[1].Value
+    $version = (Select-String Cargo.toml -Pattern '^version = "(\d+\.\d+\.\d+)').Matches[0].Groups[1].Value -replace '\.0$'
     $name = "Overs-and-Shorts-Data-Dashboard-v$version"
     New-Item -ItemType Directory -Force dist | Out-Null
     $exe = "dist\$name.exe"

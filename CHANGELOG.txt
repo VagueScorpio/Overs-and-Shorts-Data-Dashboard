@@ -12,6 +12,7 @@ TABLE OF CONTENTS
   8. Version 1.7 - Optional encryption (December 23, 2026)
   9. Version 1.8 - Exports, reports and backup (December 23, 2026)
  10. Version 1.9 - Full test pass and user manual (December 23, 2026)
+ 11. Version 1.9.1 - Fixes from hands-on testing (December 23, 2026)
 
 
 ================================================================
@@ -503,3 +504,39 @@ LIMITS
 
 TESTING
   - See docs/TEST-NOTES-v1.9.md.
+
+
+================================================================
+11. VERSION 1.9.1 - FIXES FROM HANDS-ON TESTING (December 23, 2026)
+================================================================
+
+BEFORE YOU UPGRADE
+  - From 1.6 or later: nothing special. The database is the same.
+  - From 1.5 or earlier: copy your "data" folder first, as for 1.6.
+
+WHAT CHANGED
+  - The automatic lock is stricter about what counts as use: typing, clicks,
+    scrolling, and moving the mouse over the window. Another window coming to
+    the front no longer counts, and neither does a tiny shake of the mouse.
+  - When a layout still has the example's name, the page says why it cannot
+    be saved as a profile. Before, you had to point at the grey button.
+  - If you leave an import half way, the other pages say that it is waiting,
+    with a button to go back to it.
+  - When you read a table, columns whose heading is exactly the name of a
+    choice are filled in for you. Check them before you go on.
+
+WHY
+  - In a hands-on test of 1.9, the app was still open after almost 11
+    minutes, with the lock set to 10. Two later tries did lock. The exact
+    trigger was not caught, but the app counted things that are not use.
+  - The other three cost time or left people guessing.
+
+HOW
+  - The mouse must travel 4 points from where it last counted. It is like a
+    motion light that ignores a leaf but not a person.
+  - Only exact headings are filled in. If two columns have the same heading,
+    or a name could mean two things, the app leaves them to you. What you
+    chose for a heading before still comes first.
+
+TESTING
+  - See docs/TEST-NOTES-v1.9.1.md.

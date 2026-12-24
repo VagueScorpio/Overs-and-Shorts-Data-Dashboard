@@ -6,7 +6,7 @@ It runs offline from a single exe, needs no installer or admin rights, and sends
 
 ## Where it stands
 
-Version 1.9 is complete: every planned feature is in. It adds a full test pass and a user manual, a Word file on the [releases page](../../releases).
+Version 1.9 is complete: every planned feature is in. It adds a full test pass and a user manual, a Word file on the [releases page](../../releases). Version 1.9.1 fixes four things that hands-on testing found, first of all the automatic lock.
 
 Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions cannot open a database that 1.6 or later has updated.
 
@@ -22,6 +22,7 @@ Upgrading from 1.5 or earlier? Copy your `data` folder first. Older versions can
 | 1.7 | Optional encryption |
 | 1.8 | Exports, Legend, shareable reports, backup |
 | 1.9 | Full test pass, user manual |
+| 1.9.1 | A stricter automatic lock, and three smaller fixes |
 
 ## Using it
 

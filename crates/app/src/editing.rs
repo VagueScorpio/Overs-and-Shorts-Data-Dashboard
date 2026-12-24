@@ -168,6 +168,7 @@ impl Dashboard {
             return;
         }
         let db = s.db.clone();
+        let fields = s.books.extras.customs.clone();
         self.problem = None;
         self.job = Some(Job::start("Opening the table", true, ctx, move |p| {
             let store = db.open().map_err(text)?;
@@ -178,7 +179,7 @@ impl Dashboard {
             };
             let known = store.setting(HEADINGS).map_err(text)?;
             let known = known.and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
-            Ok(Done::Table(Box::new(Loader::new(id, name, book, known))))
+            Ok(Done::Table(Box::new(Loader::new(id, name, book, known, &fields))))
         }));
     }
 
